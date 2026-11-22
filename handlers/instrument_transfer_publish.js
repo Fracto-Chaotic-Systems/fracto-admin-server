@@ -1,4 +1,4 @@
-import { transfer_error } from "../../../utils/instrument_transfer.js";
+import { transfer_error } from "@fracto/sdk/utils/InstrumentTransfer.js";
 
 export async function confirm_publication(
   jobs,

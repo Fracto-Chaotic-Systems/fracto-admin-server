@@ -1,7 +1,9 @@
 # Admin service tests
 
 Run focused suites with `node --test test/<file>.test.js`.
-Database sync tests cover authorization, migration and schema compatibility,
+Database sync SQL and compatibility tests now live in the data service's
+`tests/database_sync*.test.js`. Admin's `database_sync_proxy.test.js` covers the
+authenticated HTTP transport. The data tests cover migration and schema compatibility,
 snapshot limits, numeric precision, and exclusion of local tile-seed tables and
 checkpoint state. Set `FRACTO_TEST_MYSQL_SYNC=1` for the
 integration suite, which creates and removes uniquely named disposable schemas
@@ -21,3 +23,10 @@ availability, completion receipts and a lost finalize acknowledgement.
 receiver roles reversed, durable receipt lookup after restart and a zero-byte
 identical-library apply. The root full-data probe and deployment evidence are
 documented in `../../../deploy/INSTRUMENT_TRANSFER_VERIFICATION.md`.
+
+## Dependency boundaries
+
+Tests import only their owner’s implementation and the `@fracto/sdk` npm exports.
+Cross-service integration launches isolated owner fixture executables and uses
+HTTP contracts; it never imports another service. See the SDK testing README
+for fixture authentication, lifecycle and bounded control requests.

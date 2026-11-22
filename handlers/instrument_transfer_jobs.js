@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { normalize_peer } from "./database_sync.js";
+import { normalize_peer } from "@fracto/sdk/utils/SyncPeers.js";
 import {
   local_instrument_download,
   peer_instrument_upload,
@@ -17,7 +17,7 @@ import {
   transfer_error,
   public_transfer_error,
   TRANSFER_LIMITS,
-} from "../../../utils/instrument_transfer.js";
+} from "@fracto/sdk/utils/InstrumentTransfer.js";
 
 const version = { protocol_version: 1 };
 const numeric_summary = [

@@ -4,8 +4,8 @@ import {
   configured_peers,
   normalize_peer,
   require_sync_peer,
-} from "./database_sync.js";
-import { internal_service_headers } from "../../../utils/service_authorization.js";
+} from "@fracto/sdk/utils/SyncPeers.js";
+import { internal_service_headers } from "@fracto/sdk/utils/ServiceAuthorization.js";
 import { acquire_mesh_session } from "./mesh_sync_session.js";
 
 const LIMIT = 24 * 1024 * 1024;

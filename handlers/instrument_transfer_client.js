@@ -1,10 +1,10 @@
-import { internal_service_headers } from "../../../utils/service_authorization.js";
+import { internal_service_headers } from "@fracto/sdk/utils/ServiceAuthorization.js";
 import {
   transfer_hash,
   transfer_error,
   public_transfer_error,
   TRANSFER_LIMITS,
-} from "../../../utils/instrument_transfer.js";
+} from "@fracto/sdk/utils/InstrumentTransfer.js";
 
 const LOCAL_OWNER = transfer_hash("instrument-transfer-local-admin");
 export async function instrument_request(

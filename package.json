@@ -21,6 +21,12 @@
   "dependencies": {
     "chalk": "^5.6.2",
     "express": "^5.2.1",
-    "nodemon": "^3.1.11"
+    "nodemon": "^3.1.11",
+    "@fracto/sdk": "file:../../sdk"
+  },
+  "fracto": {
+    "commands": {
+      "verify_instrument_transfer": "scripts/verify_instrument_transfer.js"
+    }
   }
 }

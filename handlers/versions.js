@@ -1,4 +1,4 @@
-import {spawn_sync} from "../../../utils.js";
+import {spawn_sync} from "@fracto/sdk/utils/Process.js";
 import { fileURLToPath } from 'url';
 import path from 'path';
 import fs from 'fs'

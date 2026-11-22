@@ -1,4 +1,4 @@
-import { require_administrator } from "../../../utils/admin_authorization.js";
+import { require_administrator } from "@fracto/sdk/utils/AdminAuthorization.js";
 
 /** Separate, explicit write access for isolated labs. The read-only bypass is
  * deliberately unchanged, and peer exchange still requires its own secret. */

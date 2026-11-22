@@ -1,10 +1,10 @@
 import express from "express";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { require_administrator } from "../../../utils/admin_authorization.js";
-import { trusted_mutation_origin } from "../../../utils/auth_request_origin.js";
-import { read_chat_stream } from "../../../sdk/FractoChatStream.js";
-import { write_chat_record } from "../../../utils/chat_stream.js";
+import { require_administrator } from "@fracto/sdk/utils/AdminAuthorization.js";
+import { trusted_mutation_origin } from "@fracto/sdk/utils/AuthRequestOrigin.js";
+import { read_chat_stream } from "@fracto/sdk/FractoChatStream.js";
+import { write_chat_record } from "@fracto/sdk/utils/ChatStream.js";
 
 const MAX_MESSAGES_BYTES = 8192;
 const MAX_RESPONSE_BYTES = 72 * 1024;

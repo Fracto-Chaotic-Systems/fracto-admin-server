@@ -3,7 +3,7 @@ import {
   public_transfer_error,
   TRANSFER_LIMITS,
   transfer_error,
-} from "../../../utils/instrument_transfer.js";
+} from "@fracto/sdk/utils/InstrumentTransfer.js";
 import { confirm_publication } from "./instrument_transfer_publish.js";
 
 const version = { protocol_version: 1 };

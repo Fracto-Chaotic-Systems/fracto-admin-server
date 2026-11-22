@@ -3,19 +3,18 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import {fileURLToPath} from "node:url";
 import express from "express";
 import {
   transfer_fixture,
   publication_fixture,
-} from "../../fracto-asset-server/test/instrument_transfer_fixture.js";
-import { create_instrument_router } from "../../fracto-asset-server/handlers/instruments.js";
-import { InstrumentTransferStore } from "../../fracto-asset-server/instruments/transfer_store.js";
-import { staging_path } from "../../fracto-asset-server/instruments/transfer_staging.js";
+} from "@fracto/sdk/testing/InstrumentFixtures.js";
+import { staging_path } from "@fracto/sdk/utils/InstrumentTransfer.js";
+import { launch_instrument_fixture } from "@fracto/sdk/testing/InstrumentClientFixture.js";
 import {
   download_instrument_file,
   upload_instrument_file,
 } from "../handlers/instrument_transfer_binary.js";
-import { create_instrument_transfer_router as asset_router } from "../../fracto-asset-server/handlers/instrument_transfer.js";
 import {
   create_instrument_peer_router,
   create_instrument_transfer_router,
@@ -29,7 +28,7 @@ import {
   transfer_hash,
   transfer_error,
   TRANSFER_LIMITS,
-} from "../../../utils/instrument_transfer.js";
+} from "@fracto/sdk/utils/InstrumentTransfer.js";
 
 const secret = "instrument-test-only-pair-token-123456789";
 const internal = "instrument-test-only-internal-token";
@@ -48,31 +47,8 @@ async function listen(t, app) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 async function local_service(t, fixture, { publication_enabled = false } = {}) {
-  const app = express();
-  const store = new InstrumentTransferStore({
-    directory: fixture.root,
-    publication_enabled,
-    persistent: true,
-    storage: async () => ({ ready: true, free_bytes: 32 * 1024 ** 3 }),
-  });
-  app.use(
-    "/internal/instrument-transfer",
-    asset_router({
-      store,
-      authorize: (req, res, next) =>
-        req.get("x-fracto-service-token") === internal
-          ? next()
-          : res.sendStatus(403),
-    }),
-  );
-  app.use(
-    "/instruments",
-    create_instrument_router({
-      directory: fixture.root,
-      logger: { error() {} },
-    }),
-  );
-  const base = await listen(t, app);
+  const remote = await launch_instrument_fixture(fileURLToPath(new URL("../../fracto-asset-server/test/service_fixture.mjs", import.meta.url)), {directory:fixture.root, publication_enabled, internal}, t);
+  const {base,store}=remote;
   const local = (suffix, options = {}, identity = owner) =>
     instrument_request(`${base}/internal/instrument-transfer${suffix}`, {
       ...options,
@@ -682,10 +658,7 @@ test("reverse publication and a byte-identical no-op finish with restart-safe re
     (response) => response.json(),
   );
   assert.equal(inventory.instruments[0].available, true);
-  const restarted = new InstrumentTransferStore({
-    directory: f.a.root,
-    persistent: true,
-  });
+  const restarted = f.source.store;
   await restarted.initialize();
   const recovered = await restarted.lookup(
     restarted.sessions,

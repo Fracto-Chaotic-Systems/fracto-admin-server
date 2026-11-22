@@ -7,8 +7,8 @@ import {
 import {
   binary_length,
   transfer_deadline,
-} from "../../../utils/instrument_transfer_stream.js";
-import { transfer_error } from "../../../utils/instrument_transfer.js";
+} from "@fracto/sdk/utils/InstrumentTransferStream.js";
+import { transfer_error } from "@fracto/sdk/utils/InstrumentTransfer.js";
 
 export async function download_instrument_file(
   url,

@@ -1,5 +1,10 @@
 # Database synchronization
 
+The data service owns SQL, snapshots, locks and sync jobs. Admin authorizes the
+browser-facing `/database-sync` routes and streams requests to the authenticated
+data-service API. Peer routes retain the dedicated configured peer token. See
+the data service's `DATABASE_SYNC.md` for the internal transport contract.
+
 Server Awareness offers **Preview sync** for a selected remote server. A preview
 compares migration history, checksums, installed table names and definitions,
 then shows row counts and conflicting primary/unique keys. **Sync both servers**
