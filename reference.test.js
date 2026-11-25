@@ -1,13 +1,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 
 import {
    handle_reference_document,
    handle_reference_tree,
    build_reference_repository_listing,
    list_parent_directories,
+   list_untracked_document_paths,
    parse_tracked_markdown_paths,
    parse_tracked_repository_paths,
+   read_committed_document,
 } from './handlers/reference.js'
 
 test('reference tree path parsing keeps tracked Markdown paths and handles unusual names', () => {
@@ -64,6 +69,32 @@ test('Reference listings omit dot-prefixed directories and their Markdown files'
    assert.deepEqual(listing.folders, ['docs', 'docs/assets'])
 })
 
+test('untracked document folders list Markdown on disk, skipping dot entries and other folders', t => {
+   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fracto-reference-'))
+   t.after(() => fs.rmSync(root, {recursive: true, force: true}))
+   for (const file of [
+      'memory/LOG.md',
+      'memory/archive/2026.MD',
+      'memory/.private/notes.md',
+      'memory/.hidden.md',
+      'memory/data.json',
+      'other/README.md',
+   ]) {
+      fs.mkdirSync(path.join(root, path.dirname(file)), {recursive: true})
+      fs.writeFileSync(path.join(root, file), '# Title\n')
+   }
+
+   assert.deepEqual(list_untracked_document_paths(root, ['memory', 'absent']), [
+      'memory/archive/2026.MD',
+      'memory/LOG.md',
+   ])
+   assert.deepEqual(list_untracked_document_paths(root), [])
+   assert.deepEqual(
+      build_reference_repository_listing(list_untracked_document_paths(root, ['memory'])).folders,
+      ['memory', 'memory/archive'],
+   )
+})
+
 const mock_response = () => ({
    headers: {},
    status_code: 200,
@@ -94,6 +125,13 @@ test('Reference document endpoint serves tracked Markdown from the allowlist', (
    assert.equal(res.body.path, 'README.md')
    assert.match(res.body.content, /^# /)
    assert.equal(res.headers['Cache-Control'], 'no-store')
+})
+
+test('committed content is available for tracked files missing from the working copy', () => {
+   const directory = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'))
+   const repository = {name: 'fracto-admin-server', directory}
+   assert.match(read_committed_document(repository, 'README.md'), /^# /)
+   assert.equal(read_committed_document(repository, 'missing/never-tracked.md'), null)
 })
 
 test('Reference document endpoint rejects unknown repositories and unsafe paths', () => {

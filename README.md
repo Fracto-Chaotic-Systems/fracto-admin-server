@@ -199,11 +199,11 @@ TODO(2026-10-04): remove fallback for missing snapshot.
 
 ### `GET /reference/tree`
 
-Returns `{ "repositories": [{ "name": "fracto", "files": ["README.md"], "folders": ["images"] }] }` for the fixed root and service repository allowlist. `files` contains Git-tracked Markdown paths relative to each repository root, excluding files inside dot-prefixed directories. `folders` contains visible parent directories of all Git-tracked files, including directories with no Markdown documents; dot-prefixed directories are omitted. The endpoint returns paths only and does not read document contents. Repositories without a `.git` entry return empty file and folder lists.
+Returns `{ "repositories": [{ "name": "fracto", "files": ["README.md"], "folders": ["images"] }] }` for the fixed root and service repository allowlist. `files` contains Git-tracked Markdown paths relative to each repository root, excluding files inside dot-prefixed directories. `folders` contains visible parent directories of all Git-tracked files, including directories with no Markdown documents; dot-prefixed directories are omitted. The endpoint returns paths only and does not read document contents. Repositories without a `.git` entry return empty file and folder lists. The root repository also lists Markdown found on disk under its untracked `memory/` folder (Claude session notes), skipping dot-prefixed entries and symbolic links; that folder list is fixed in `handlers/reference.js`.
 
 ### `GET /reference/document?repository=<name>&path=<relative-path>`
 
-Returns `{ "repository": "fracto", "path": "README.md", "content": "..." }` for one tracked Markdown file. Both parameters are required. The repository must be in the fixed allowlist, the path must be a safe relative Markdown path, and the resolved regular file must remain inside that repository. Unknown, untracked, missing, or unsafe documents return `404`; Git or filesystem failures return a generic `503` response. Both Reference endpoints disable caching.
+Returns `{ "repository": "fracto", "path": "README.md", "content": "..." }` for one tracked Markdown file, or one from the fixed untracked folders listed above. Both parameters are required. The repository must be in the fixed allowlist, the path must be a safe relative Markdown path, and the resolved regular file must remain inside that repository. A tracked file that is absent from the working copy (for example in a container whose image predates it) is served from the committed `HEAD` version. Unknown, unlisted, missing, or unsafe documents return `404`; Git or filesystem failures return a generic `503` response. Both Reference endpoints disable caching.
 
 ### `GET /logs`
 
