@@ -10,6 +10,8 @@ export function is_lab_sync_request(req, env = process.env) {
   )
     return false;
   const path = `${req.baseUrl || ""}${req.path}`;
+  if (req.method === "GET" && path === "/table-transfer/groups") return true;
+  if (req.method === "POST" && ["/table-transfer/export", "/table-transfer/import"].includes(path)) return true;
   const uuid = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}";
   if (req.method === "GET")
     return new RegExp(

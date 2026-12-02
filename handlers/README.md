@@ -11,6 +11,12 @@ Route implementations mounted by the Admin service's root `index.js`.
 - `status.js`: basic service welcome/health response.
 - `tile.js`: inactive tile placeholder.
 - `users.js`: administrative account operations.
+- `sync_authorization.js`: administrator authorization with explicit opt-in lab
+  access for browser sync tools. Table bundles allow only `GET /table-transfer/groups`
+  and `POST /table-transfer/export` or `/import`. Lab access requires
+  `FRACTO_ADMIN_SYNC_LAB_BYPASS=true`, `FRACTO_AUTH_MODE=none`, authentication
+  not required, and the exact configured UI origin (or a GET Referer from it).
+  All other routes and authenticated deployments retain administrator checks.
 - `versions.js`: legacy repository version/status reporting.
 - `database_sync.js` and `database_sync_store.js`: trusted peer sessions, merge
   planning, transactional preparation, and exact equality verification. Tile

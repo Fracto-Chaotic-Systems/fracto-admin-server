@@ -44,7 +44,7 @@ app.use('/chat', create_chat_router());
 // Peer exchange uses a dedicated configured secret and authorizes before parsing.
 app.use('/database-sync/peer', create_database_sync_proxy(true));
 app.use('/database-sync', create_sync_authorizer(), create_database_sync_proxy());
-app.use('/table-transfer', require_administrator, create_database_sync_proxy(false, '/internal/table-transfer'));
+app.use('/table-transfer', create_sync_authorizer(), create_database_sync_proxy(false, '/internal/table-transfer'));
 app.use('/mesh-sync/peer', create_mesh_peer_router());
 app.use('/instrument-transfer/peer', create_instrument_peer_router());
 app.use('/instrument-transfer', create_instrument_transfer_router());
