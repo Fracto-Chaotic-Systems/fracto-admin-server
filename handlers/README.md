@@ -1,18 +1,5 @@
 # Admin handlers
 
-`asset_file_transfer.js` and `asset_file_transfer_client.js` mount browser job
-controls at `/asset-file-transfer` and token-authenticated forwarding at
-`/asset-file-transfer/peer`. They reuse the instrument streaming coordinator with
-asset manifest validation and require `package_kind: "asset-library"` on both
-ends. Browser routes are `GET /peers`, `POST /jobs`, `GET /jobs/:id`, and
-`POST /jobs/:id/apply` or `/cancel`, with the same bounded version-1 JSON/plan
-schemas and authorization as instrument transfers. Internal calls target the
-asset service's `/internal/asset-file-transfer`. Peer file uploads are streamed
-with exact lengths, including empty sidecars; no file paths come from a browser
-body. Asset folder/catalog merging and publication belong to the asset service.
-Destination-only catalog entries block for manual reconciliation. See the asset
-service's `environment/FILE_TRANSFER.md` and root `deploy/ASSET_FILE_TRANSFER.md`.
-
 Route implementations mounted by the Admin service's root `index.js`.
 
 - `ports.js`: versioned runtime port discovery, including the AI service;

@@ -11,21 +11,17 @@ export function is_lab_sync_request(req, env = process.env) {
     return false;
   const path = `${req.baseUrl || ""}${req.path}`;
   if (req.method === "GET" && path === "/table-transfer/groups") return true;
-  if (
-    req.method === "POST" &&
-    ["/table-transfer/export", "/table-transfer/import"].includes(path)
-  )
-    return true;
+  if (req.method === "POST" && ["/table-transfer/export", "/table-transfer/import"].includes(path)) return true;
   const uuid = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}";
   if (req.method === "GET")
     return new RegExp(
-      `^/(database-sync|mesh-sync|instrument-transfer|asset-file-transfer)/(peers|jobs/${uuid})$`,
+      `^/(database-sync|mesh-sync|instrument-transfer)/(peers|jobs/${uuid})$`,
       "i",
     ).test(path);
   if (req.method === "POST")
     return (
       new RegExp(
-        `^/(instrument-transfer|asset-file-transfer)/jobs(?:/${uuid}/(?:apply|cancel))?$`,
+        `^/instrument-transfer/jobs(?:/${uuid}/(?:apply|cancel))?$`,
         "i",
       ).test(path) ||
       new RegExp(

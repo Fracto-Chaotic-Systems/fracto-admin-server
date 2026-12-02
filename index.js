@@ -15,7 +15,6 @@ import { create_database_sync_proxy } from "./handlers/database_sync_proxy.js";
 import {create_mesh_peer_router, create_mesh_sync_router} from "./handlers/mesh_sync.js";
 import {create_sync_authorizer} from "./handlers/sync_authorization.js";
 import {create_instrument_peer_router, create_instrument_transfer_router} from "./handlers/instrument_transfer.js";
-import {create_asset_file_peer_router,create_asset_file_transfer_router} from "./handlers/asset_file_transfer.js";
 import {
    is_lab_readonly_admin_bypass,
    require_administrator,
@@ -49,8 +48,6 @@ app.use('/table-transfer', create_sync_authorizer(), create_database_sync_proxy(
 app.use('/mesh-sync/peer', create_mesh_peer_router());
 app.use('/instrument-transfer/peer', create_instrument_peer_router());
 app.use('/instrument-transfer', create_instrument_transfer_router());
-app.use('/asset-file-transfer/peer', create_asset_file_peer_router());
-app.use('/asset-file-transfer', create_asset_file_transfer_router());
 app.use(express.json());
 app.use('/mesh-sync', create_sync_authorizer(), create_mesh_sync_router());
 

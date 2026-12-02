@@ -12,7 +12,7 @@ import { transfer_error } from "@fracto/sdk/utils/InstrumentTransfer.js";
 
 export async function download_instrument_file(
   url,
-  { file, headers = {}, signal, allow_empty = false } = {},
+  { file, headers = {}, signal } = {},
 ) {
   const deadline = transfer_deadline(signal);
   let response;
@@ -28,7 +28,7 @@ export async function download_instrument_file(
         response.status,
       );
     if (
-      binary_length(response.headers, { allow_empty }) !== file.bytes ||
+      binary_length(response.headers) !== file.bytes ||
       response.headers.get("etag") !== `"${file.sha256}"`
     )
       throw transfer_error("snapshot_changed");

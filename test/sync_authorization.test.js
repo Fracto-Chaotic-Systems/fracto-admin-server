@@ -14,49 +14,19 @@ const env = {
   FRACTO_UI_ORIGIN: "http://localhost:3106",
 };
 const id = "00000000-0000-4000-8000-000000000001";
-test("asset transfer lab access permits only browser job actions, never peer uploads", () => {
-  for (const [method, path] of [
-    ["GET", "/asset-file-transfer/peers"],
-    ["GET", `/asset-file-transfer/jobs/${id}`],
-    ["POST", "/asset-file-transfer/jobs"],
-    ["POST", `/asset-file-transfer/jobs/${id}/apply`],
-    ["POST", `/asset-file-transfer/jobs/${id}/cancel`],
-  ]) {
-    assert.equal(is_lab_sync_request({ method, path }, env), true);
-    assert.equal(
-      is_lab_sync_request(
-        { method, path },
-        { ...env, FRACTO_AUTH_REQUIRED: "true" },
-      ),
-      false,
-    );
-  }
-  for (const path of [
-    "/asset-file-transfer/peer/sessions",
-    `/asset-file-transfer/jobs/${id}/files`,
-    "/asset-file-transfer/jobs/invalid/apply",
-    "/internal/asset-file-transfer/sessions",
-  ])
-    assert.equal(is_lab_sync_request({ method: "POST", path }, env), false);
-});
 test("table bundles use the opt-in lab policy with an exact route allowlist", () => {
   for (const [method, path] of [
     ["GET", "/table-transfer/groups"],
     ["POST", "/table-transfer/export"],
     ["POST", "/table-transfer/import"],
   ]) {
-    const req = {
-      method,
-      baseUrl: "/table-transfer",
-      path: path.replace("/table-transfer", ""),
-    };
+    const req = { method, baseUrl: "/table-transfer", path: path.replace("/table-transfer", "") };
     assert.equal(is_lab_sync_request(req, env), true);
     for (const override of [
       { FRACTO_ADMIN_SYNC_LAB_BYPASS: "false" },
       { FRACTO_AUTH_MODE: "oidc" },
       { FRACTO_AUTH_REQUIRED: "true" },
-    ])
-      assert.equal(is_lab_sync_request(req, { ...env, ...override }), false);
+    ]) assert.equal(is_lab_sync_request(req, { ...env, ...override }), false);
   }
   for (const [method, path] of [
     ["POST", "/table-transfer/groups"],
@@ -65,83 +35,27 @@ test("table bundles use the opt-in lab policy with an exact route allowlist", ()
     ["DELETE", "/table-transfer/import"],
     ["POST", "/table-transfer/import/extra"],
     ["POST", "/table-transfer/peer/sessions"],
-  ])
-    assert.equal(is_lab_sync_request({ method, path }, env), false);
+  ]) assert.equal(is_lab_sync_request({ method, path }, env), false);
 });
 
 test("lab table groups and transfers accept only the trusted browser and preserve admin fallback", async () => {
   const app = express();
   let allowed = 0;
-  app.use(
-    "/table-transfer",
-    create_sync_authorizer({
-      env,
-      administrator: (_req, res) => res.sendStatus(401),
-    }),
-  );
-  app.use("/table-transfer", (_req, res) => {
-    allowed++;
-    res.json({ ok: true });
-  });
-  const server = app.listen(0, "127.0.0.1");
-  await once(server, "listening");
+  app.use("/table-transfer", create_sync_authorizer({ env, administrator: (_req, res) => res.sendStatus(401) }));
+  app.use("/table-transfer", (_req, res) => { allowed++; res.json({ ok: true }); });
+  const server = app.listen(0, "127.0.0.1"); await once(server, "listening");
   const base = `http://127.0.0.1:${server.address().port}/table-transfer`;
   try {
-    for (const [method, path] of [
-      ["GET", "/groups"],
-      ["POST", "/export"],
-      ["POST", "/import"],
-    ]) {
-      assert.equal(
-        (
-          await fetch(base + path, {
-            method,
-            headers: { origin: env.FRACTO_UI_ORIGIN },
-          })
-        ).status,
-        200,
-      );
-      assert.equal(
-        (
-          await fetch(base + path, {
-            method,
-            headers: { origin: "http://untrusted.example" },
-          })
-        ).status,
-        403,
-      );
+    for (const [method, path] of [["GET", "/groups"], ["POST", "/export"], ["POST", "/import"]]) {
+      assert.equal((await fetch(base + path, { method, headers: { origin: env.FRACTO_UI_ORIGIN } })).status, 200);
+      assert.equal((await fetch(base + path, { method, headers: { origin: "http://untrusted.example" } })).status, 403);
       assert.equal((await fetch(base + path, { method })).status, 403);
     }
-    assert.equal(
-      (
-        await fetch(base + "/groups", {
-          headers: { referer: env.FRACTO_UI_ORIGIN + "/admin" },
-        })
-      ).status,
-      200,
-    );
-    assert.equal(
-      (
-        await fetch(base + "/export", {
-          method: "POST",
-          headers: { referer: env.FRACTO_UI_ORIGIN + "/admin" },
-        })
-      ).status,
-      403,
-    );
-    assert.equal(
-      (
-        await fetch(base + "/peer/sessions", {
-          method: "POST",
-          headers: { origin: env.FRACTO_UI_ORIGIN },
-        })
-      ).status,
-      401,
-    );
+    assert.equal((await fetch(base + "/groups", { headers: { referer: env.FRACTO_UI_ORIGIN + "/admin" } })).status, 200);
+    assert.equal((await fetch(base + "/export", { method: "POST", headers: { referer: env.FRACTO_UI_ORIGIN + "/admin" } })).status, 403);
+    assert.equal((await fetch(base + "/peer/sessions", { method: "POST", headers: { origin: env.FRACTO_UI_ORIGIN } })).status, 401);
     assert.equal(allowed, 4);
-  } finally {
-    await new Promise((resolve) => server.close(resolve));
-  }
+  } finally { await new Promise((resolve) => server.close(resolve)); }
 });
 
 test("instrument lab access has an exact browser-only route and method allowlist", () => {

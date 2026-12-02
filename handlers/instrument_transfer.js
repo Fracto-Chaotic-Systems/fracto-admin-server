@@ -1,8 +1,5 @@
 import express from "express";
-import {
-  configured_peers,
-  require_sync_peer,
-} from "@fracto/sdk/utils/SyncPeers.js";
+import { configured_peers, require_sync_peer } from "@fracto/sdk/utils/SyncPeers.js";
 import { create_sync_authorizer } from "./sync_authorization.js";
 import { local_instrument_request } from "./instrument_transfer_client.js";
 import { InstrumentTransferJobs } from "./instrument_transfer_jobs.js";
@@ -46,7 +43,6 @@ export function create_instrument_peer_router({
   peers = () => configured_peers(),
   local = local_instrument_request,
   upload = local_instrument_upload,
-  allow_empty_files = false,
 } = {}) {
   const router = express.Router();
   router.use(no_cache, require_sync_peer(peers));
@@ -95,11 +91,7 @@ export function create_instrument_peer_router({
             `/sessions/${req.params.id}/files/${req.params.file_id}`,
             {
               body: req,
-              file: {
-                bytes: binary_length(req.headers, {
-                  allow_empty: allow_empty_files,
-                }),
-              },
+              file: { bytes: binary_length(req.headers) },
               signal: controller.signal,
             },
             req.sync_owner,
