@@ -69,6 +69,8 @@ export class InstrumentTransferJobs {
     upload = peer_instrument_upload,
     now = Date.now,
     poll_ms = 250,
+    canonical = canonical_manifest,
+    capability_kind = null,
   } = {}) {
     Object.assign(this, {
       peers,
@@ -78,6 +80,8 @@ export class InstrumentTransferJobs {
       upload,
       now,
       poll_ms,
+      canonical,
+      capability_kind,
     });
     this.jobs = new Map();
   }
@@ -207,6 +211,8 @@ export class InstrumentTransferJobs {
     for (const result of results) {
       if (result.status === "rejected") throw result.reason;
       const caps = result.value;
+      if (this.capability_kind && caps.package_kind !== this.capability_kind)
+        throw transfer_error("upgrade_required");
       if (!caps.protocol_versions?.includes(1))
         throw transfer_error("upgrade_required");
       for (const key of Object.keys(TRANSFER_LIMITS)) {
@@ -242,7 +248,7 @@ export class InstrumentTransferJobs {
     ]);
     for (const result of package_results)
       if (result.status === "rejected") throw result.reason;
-    const manifest = canonical_manifest(package_results[0].value);
+    const manifest = this.canonical(package_results[0].value);
     if (json_hash(manifest) !== source.manifest_sha256)
       throw transfer_error("snapshot_changed");
     job.manifest_sha256 = source.manifest_sha256;

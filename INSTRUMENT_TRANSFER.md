@@ -18,7 +18,8 @@ See the root [deployment guide](../../deploy/INSTRUMENT_TRANSFER.md) and
 ### Current setup and verification
 
 Both servers need the updated admin/asset services and shared root
-`utils/instrument_transfer.js` and `utils/instrument_transfer_stream.js`. Reuse the existing trusted-peer configuration and
+SDK modules `@fracto/sdk/utils/InstrumentTransfer.js` and
+`@fracto/sdk/utils/InstrumentTransferStream.js`. Reuse the existing trusted-peer configuration and
 internal service token. Configure an explicit `FRACTO_INSTRUMENT_DIR` and set
 `FRACTO_INSTRUMENT_TRANSFER_PERSISTENT=true` only when that directory is on a
 persistent bind mount/volume. The flag is an operator assertion of persistence;
