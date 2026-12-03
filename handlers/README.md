@@ -1,5 +1,9 @@
 # Admin handlers
 
+The service entry point uses `@fracto/sdk/utils/Cors.js` for validated single-
+origin CORS and preflight responses. Administrator/peer authorization and mutation
+origin checks remain route-owned; CORS itself grants no operation permission.
+
 Route implementations mounted by the Admin service's root `index.js`.
 
 - `ports.js`: versioned runtime port discovery, including the AI service;
