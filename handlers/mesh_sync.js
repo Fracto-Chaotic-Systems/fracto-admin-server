@@ -7,13 +7,17 @@ import {
 } from "@fracto/sdk/utils/SyncPeers.js";
 import { internal_service_headers } from "@fracto/sdk/utils/ServiceAuthorization.js";
 import { acquire_mesh_session } from "./mesh_sync_session.js";
+import {
+  stable_json,
+  valid_source_generation,
+} from "@fracto/sdk/terrain/Identity.js";
 
 const LIMIT = 24 * 1024 * 1024;
 const CATALOG_LIMIT = 64 * 1024 * 1024;
 const fail = (code, status = 409) =>
   Object.assign(new Error(code), { code, status });
 const hash = (value) =>
-  createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  createHash("sha256").update(stable_json(value)).digest("hex");
 const error_code = (e) => (e.status ? e.code : "mesh_sync_failed");
 const safe = (fn) => async (req, res) => {
   try {
@@ -87,6 +91,10 @@ export function create_mesh_peer_router({
     sessions = new Map();
   router.use(require_sync_peer(peers), express.json({ limit: LIMIT }));
   router.post(
+    "/identity",
+    safe(async (_req, res) => res.json(await local("/identity"))),
+  );
+  router.post(
     ["/sessions", "/sessions/start"],
     safe(async (req, res) => {
       const opened = await local(
@@ -143,7 +151,8 @@ export function create_mesh_peer_router({
 
 function validate_catalog(catalog) {
   if (
-    catalog?.version !== 1 ||
+    catalog?.version !== 2 ||
+    !valid_source_generation(catalog.source_generation) ||
     !/^[a-f0-9]{32}$/.test(catalog.namespace || "") ||
     !Array.isArray(catalog.records) ||
     catalog.records.length > 500000
@@ -170,7 +179,10 @@ const ready = (catalog) =>
     .sort((a, b) => a.short_code.localeCompare(b.short_code));
 const catalog_hash = (catalog) =>
   hash({
-    ...catalog,
+    version: catalog.version,
+    namespace: catalog.namespace,
+    source_generation: catalog.source_generation,
+    profile: catalog.profile,
     records: [...catalog.records].sort((a, b) =>
       a.short_code.localeCompare(b.short_code),
     ),
@@ -181,6 +193,7 @@ export function plan_mesh_sync(local, remote, preferred = "local") {
   validate_catalog(remote);
   if (
     local.namespace !== remote.namespace ||
+    local.source_generation !== remote.source_generation ||
     hash(local.profile) !== hash(remote.profile)
   )
     throw fail("mesh_source_mismatch");
@@ -309,16 +322,23 @@ export class MeshSyncJobs {
   async preview(job) {
     let a, b;
     try {
-      let identity;
+      const identity = await this.local("/identity");
+      let remote_identity;
       try {
-        identity = await this.local("/identity");
+        remote_identity = await this.remote(job.peer, "/identity");
       } catch (error) {
         if (
-          error.status !== 404 &&
-          !(error.status === 403 && error.code === "Untrusted request origin")
+          error.status === 404 ||
+          (error.status === 403 && error.code === "Untrusted request origin")
         )
-          throw error;
+          throw fail("mesh_catalog_incompatible");
+        throw error;
       }
+      // Generation/profile compatibility is cheap and never scans or repairs files.
+      plan_mesh_sync(
+        { ...identity, records: [] },
+        { ...remote_identity, records: [] },
+      );
       job.phase = "Checking the selected server's mesh files";
       b = await this.remote(job.peer, "/sessions", {}, ({ files_checked }) => {
         job.phase = `Checking selected server's mesh files: ${files_checked} checked`;
@@ -336,6 +356,9 @@ export class MeshSyncJobs {
         conflict_count: plan.conflict_count,
         tables: plan.tables,
         skipped: plan.skipped,
+        recovered:
+          (a.catalog.validation?.recovered || 0) +
+          (b.catalog.validation?.recovered || 0),
         progress: {
           files_total: plan.transfers.length,
           files_processed: 0,

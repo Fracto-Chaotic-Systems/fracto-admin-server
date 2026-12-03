@@ -21,26 +21,38 @@ beneath the configured tile volume/source directory.
   preference before apply.
   The preview reports the full conflict count with up to 200 examples to keep
   the browser responsive; the chosen preference applies to every conflict.
-- Invalid/stale files are reported and excluded as sources. A compatible valid
+- Proven legacy files are recovered during preview with exact original-byte
+  backups retained on their own server. Unverifiable invalid/stale files are
+  reported and excluded as sources. A compatible valid
   copy on the other server can replace an invalid target at the same short code.
 - Numerical tiles, SQL data, store markers, local inventory snapshots/journals,
   temporary files, and job/region manifests are not copied. The receiver registers
   each published asset in its own inventory, making it available to heat maps and
   runtime retrieval without a restart or copying another server's inventory.
 
-Both mesh namespaces (tile index fingerprint, source mode/generation, build
-profile) and mesh format/profile versions must match. A different source identity
-is rejected rather than installing meshes that the runtime would mark stale.
+Both numerical-source generations and build profiles must match. Portable
+namespaces use canonical JSON and ignore index fingerprints, coverage, packet
+timestamps and storage mode. Identity/catalog version 2 is required on both
+servers; older peers fail explicitly before a scan or repair starts.
 Storage layouts may differ: short codes map to each receiver's own `level` or
-`shortcode` directory layout. The sync never asks the receiver to read/download
-numerical tiles or calculate new meshes.
+`shortcode` directory layout. Each server reads the corresponding numerical
+tile for validation (downloading it through its configured loader if necessary),
+checks source SHA-256, and compares all mesh attributes with the current build
+algorithm. Different numerical data fails explicitly even if generation labels
+match. A declared different generation/profile requires configuration correction
+or a rebuild, rather than automatic relabeling.
 
-The current namespace includes the compiled index fingerprint, which itself
-includes packet-file timestamps. Identical numerical tile releases installed
-with different packet timestamps can therefore advertise different namespaces.
-A namespace mismatch is not proof that numerical tile bytes differ; the guard
-still rejects it. Resolving that case requires a portable source identity and
-an explicit compatibility/migration strategy for already stored mesh headers.
+Legacy files carry only the old index-dependent namespace. During an explicit
+preview, the tiles service validates each against the current numerical source
+and profile before rewriting its portable header. An original-byte hard-link
+backup named `<shortcode>.gz.pre-portable-<original-sha256>` is retained locally;
+it is never served or shared. Backup failure prevents replacement. Backups also
+preserve rejected stale/invalid originals replaced by a verified peer during
+apply. Preview reports recovery and excluded-file counts. Missing sources,
+corrupt geometry or incompatible profiles preserve their files and stay excluded; restore source
+access or rebuild, then preview again. Normal startup/retrieval never performs
+downloads or bulk migration. Preview may recover files even without applying a
+transfer. See the tiles terrain README for journal/crash and backup semantics.
 
 ## Consistency and recovery
 
@@ -52,17 +64,17 @@ requests, reporting checked-file counts in the preview progress text. This avoid
 the old four-minute HTTP deadline on large or initially cold mesh volumes.
 An acquisition is bounded to one hour. Abandoned scans finish their outstanding
 reads before releasing the store; completed inventory observations remain durable.
-The local source identity is compared with the peer before the local file scan;
-incompatible namespaces or build profiles stop without scanning the large volume.
-Older servers without asynchronous acquisition use the legacy endpoint; update
-their admin and tiles services too if their scans exceed the legacy timeout.
+Both source identities are compared before either file scan; incompatible
+generations, profiles or protocol versions stop without scanning or repair.
+Update both admin and tiles services on both servers together.
 Apply reacquires both stores and rejects changed preview catalogs. Mesh job
 queues cannot start generation while a store is reserved; sync cannot acquire
 a store with queued/running mesh jobs or pending mesh writes. Other terrain reads
 remain available. External file writers must stay idle during synchronization.
 
 Files transfer individually with bounded memory. Both source and receiver check
-SHA-256, compressed length, short code, namespace, and the SDK's mesh decoder.
+SHA-256, compressed length, short code, namespace, generation, numerical-source
+SHA-256 and complete geometry against the current build profile.
 The receiver checks the current target checksum, writes a durable temporary file,
 atomically replaces the asset, and updates the inventory through its single
 service owner. Paths are derived only from validated short codes, and symbolic

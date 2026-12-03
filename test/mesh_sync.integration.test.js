@@ -13,8 +13,8 @@ import {
   terrain_namespace,
 } from "@fracto/sdk/terrain/Cache.js";
 import { read_mesh_file } from "@fracto/sdk/terrain/Storage.js";
-import {launch_service_fixture}from"@fracto/sdk/testing/ServiceFixture.js";
-import{fileURLToPath}from"node:url";
+import { launch_service_fixture } from "@fracto/sdk/testing/ServiceFixture.js";
+import { fileURLToPath } from "node:url";
 import {
   MeshSyncJobs,
   create_mesh_peer_router,
@@ -101,9 +101,7 @@ test("failed acquisitions close their reservation and old peers fall back only w
   );
 });
 
-
-
-test("incompatible mesh identities fail before scanning the local volume and release the remote reservation", async () => {
+test("incompatible mesh identities fail before scanning or modifying either store", async () => {
   const local_calls = [],
     remote_calls = [];
   const jobs = new MeshSyncJobs({
@@ -111,31 +109,63 @@ test("incompatible mesh identities fail before scanning the local volume and rel
     local: async (route) => {
       local_calls.push(route);
       assert.equal(route, "/identity");
-      return { version: 1, namespace: "a".repeat(32), profile: { version: 1 } };
+      return {
+        version: 2,
+        source_generation: "fixture",
+        namespace: "a".repeat(32),
+        profile: { version: 1 },
+      };
     },
     remote: async (_peer, route) => {
       remote_calls.push(route);
-      return route === "/sessions"
-        ? {
-            id: "remote",
-            catalog: {
-              version: 1,
-              namespace: "b".repeat(32),
-              profile: { version: 1 },
-              records: [],
-            },
-          }
-        : { closed: true };
+      assert.equal(route, "/identity");
+      return {
+        version: 2,
+        source_generation: "fixture",
+        namespace: "b".repeat(32),
+        profile: { version: 1 },
+      };
     },
   });
   const job = jobs.create("http://lab.example");
   await jobs.jobs.get(job.id).completion;
   assert.equal(jobs.get(job.id).error, "mesh_source_mismatch");
   assert.deepEqual(local_calls, ["/identity"]);
-  assert.equal(remote_calls.at(-1), "/sessions/remote/close");
+  assert.deepEqual(remote_calls, ["/identity"]);
 });
 
-const identity = { generation: "mesh-sync-fixture" };
+const identity = { source_generation: "mesh-sync-fixture" };
+
+test("mesh plans reject old protocols and differing generations/profiles, and accept reordered profile keys", () => {
+  const base = {
+    version: 2,
+    source_generation: identity.source_generation,
+    namespace: terrain_namespace(identity),
+    profile: { version: 1, sample_edge: 256 },
+    records: [],
+  };
+  assert.throws(
+    () => plan_mesh_sync(base, { ...base, version: 1 }),
+    /mesh_catalog_incompatible/,
+  );
+  assert.throws(
+    () => plan_mesh_sync(base, { ...base, source_generation: "different" }),
+    /mesh_source_mismatch/,
+  );
+  assert.throws(
+    () =>
+      plan_mesh_sync(base, {
+        ...base,
+        profile: { ...base.profile, sample_edge: 512 },
+      }),
+    /mesh_source_mismatch/,
+  );
+  assert.equal(
+    plan_mesh_sync(base, { ...base, profile: { sample_edge: 256, version: 1 } })
+      .transfers.length,
+    0,
+  );
+});
 const geometry = build_terrain_tile(
   Array.from({ length: 256 }, () => Array.from({ length: 256 }, () => [2, 42])),
 );
@@ -143,6 +173,7 @@ const encoded = (code, variant = "same") =>
   encode_terrain_mesh(geometry, {
     short_code: code,
     namespace: terrain_namespace(identity),
+    source_generation: identity.source_generation,
     variant,
   }).compressed;
 const start = async (app) => {
@@ -159,7 +190,8 @@ test("mesh planning supports catalogs at the live store's 131088-file scale", ()
     status: "ready",
   }));
   const base = {
-    version: 1,
+    version: 2,
+    source_generation: identity.source_generation,
     namespace: terrain_namespace(identity),
     profile: { version: 1 },
   };
@@ -192,9 +224,40 @@ test("mesh sync shares real files through authenticated HTTP, repairs invalid me
   const servers = [];
   const make = async (name, layout) => {
     const root = path.join(directory, name, "meshes");
-    const remote=await launch_service_fixture(fileURLToPath(new URL("../../fracto-tiles-server/test/mesh_fixture.mjs",import.meta.url)),{root,layout,identity});
-    servers.push({close:callback=>remote.close().then(callback)});
-    const store={get sync_owner(){return remote.sync("state").sync_owner},layout,get inventory(){const state=remote.sync("state");return {epoch:state.epoch,has_ready:code=>state.records.some(r=>r.short_code===code&&r.status==="ready")}}};
+    const remote = await launch_service_fixture(
+      fileURLToPath(
+        new URL(
+          "../../fracto-tiles-server/test/mesh_fixture.mjs",
+          import.meta.url,
+        ),
+      ),
+      {
+        root,
+        layout,
+        identity: {
+          ...identity,
+          source_mode: layout === "level" ? "local" : "remote-cache",
+          index_fingerprint: name,
+        },
+      },
+    );
+    servers.push({ close: (callback) => remote.close().then(callback) });
+    const store = {
+      get sync_owner() {
+        return remote.sync("state").sync_owner;
+      },
+      layout,
+      get inventory() {
+        const state = remote.sync("state");
+        return {
+          epoch: state.epoch,
+          has_ready: (code) =>
+            state.records.some(
+              (r) => r.short_code === code && r.status === "ready",
+            ),
+        };
+      },
+    };
     await fs.writeFile(
       path.join(directory, name, "tile-sentinel.gz"),
       `tile-${name}`,
@@ -205,7 +268,7 @@ test("mesh sync shares real files through authenticated HTTP, repairs invalid me
       await fs.writeFile(filename, encoded(code, variant));
       return filename;
     };
-    const endpoint={url:remote.base};
+    const endpoint = { url: remote.base };
     const local = async (route, body = {}) => {
       const res = await fetch(endpoint.url + "/internal/mesh-sync" + route, {
         method: "POST",
@@ -222,7 +285,7 @@ test("mesh sync shares real files through authenticated HTTP, repairs invalid me
         });
       return result;
     };
-    return { store, root, write, local, endpoint, control:remote.request };
+    return { store, root, write, local, endpoint, control: remote.request };
   };
   try {
     const a = await make("a", "level"),
@@ -337,7 +400,7 @@ test("mesh sync shares real files through authenticated HTTP, repairs invalid me
     assert.equal(jobs.get(job.id).status, "completed");
     assert.equal(a.store.inventory.has_ready("12"), true);
 
-    const opened=await a.control("lock_conflicts");
+    const opened = await a.control("lock_conflicts");
     const other = structuredClone(opened.catalog);
     other.namespace = "0".repeat(32);
     assert.throws(
