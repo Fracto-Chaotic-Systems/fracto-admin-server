@@ -26,6 +26,11 @@ documented in `../../../deploy/INSTRUMENT_TRANSFER_VERIFICATION.md`.
 
 ## Dependency boundaries
 
+The chat fixture supports an explicit controlled-timeout option for cross-service
+stream tests. Its authenticated `expire_timeout` control advances only that
+fixture process's timeout timers, after the client has received its first chunk.
+This exercises the real proxy abort path without a wall-clock race during setup.
+
 Tests import only their owner’s implementation and the `@fracto/sdk` npm exports.
 Cross-service integration launches isolated owner fixture executables and uses
 HTTP contracts; it never imports another service. See the SDK testing README
