@@ -340,13 +340,15 @@ export class MeshSyncJobs {
         { ...remote_identity, records: [] },
       );
       job.phase = "Checking the selected server's mesh files";
-      b = await this.remote(job.peer, "/sessions", {}, ({ files_checked }) => {
-        job.phase = `Checking selected server's mesh files: ${files_checked} checked`;
+      b = await this.remote(job.peer, "/sessions", {}, (progress) => {
+        job.inventory_progress = { ...progress, side: "remote" };
+        job.phase = `Checking selected server's mesh files: ${progress.files_checked} checked`;
       });
       // Reject incompatible sources before scanning a potentially huge local volume.
       if (identity) plan_mesh_sync({ ...identity, records: [] }, b.catalog);
-      a = await this.local("/sessions", {}, ({ files_checked }) => {
-        job.phase = `Checking this server's mesh files: ${files_checked} checked`;
+      a = await this.local("/sessions", {}, (progress) => {
+        job.inventory_progress = { ...progress, side: "local" };
+        job.phase = `Checking this server's mesh files: ${progress.files_checked} checked`;
       });
       const plan = plan_mesh_sync(a.catalog, b.catalog);
       Object.assign(job, {
@@ -359,6 +361,12 @@ export class MeshSyncJobs {
         recovered:
           (a.catalog.validation?.recovered || 0) +
           (b.catalog.validation?.recovered || 0),
+        trusted:
+          (a.catalog.validation?.trusted || 0) +
+          (b.catalog.validation?.trusted || 0),
+        verified:
+          (a.catalog.validation?.verified || 0) +
+          (b.catalog.validation?.verified || 0),
         progress: {
           files_total: plan.transfers.length,
           files_processed: 0,
@@ -370,6 +378,7 @@ export class MeshSyncJobs {
       await this.close(job, a, b);
     }
     job.status = "ready";
+    delete job.inventory_progress;
     job.phase = "Ready to share mesh files";
   }
   apply(id, preferred) {

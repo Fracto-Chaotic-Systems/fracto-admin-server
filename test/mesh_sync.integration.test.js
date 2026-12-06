@@ -53,6 +53,46 @@ test("inventory acquisition polls past the old four-minute request deadline and 
   assert.equal(result.catalog.version, 1);
 });
 
+test("inventory polling forwards bounded phase/receipt counts and excludes arbitrary peer fields", async () => {
+  const states = [
+    { status: "checking", stage: "scanning", files_checked: 5 },
+    {
+      status: "checking",
+      stage: "validating",
+      files_checked: 1,
+      files_total: 5,
+      trusted: 1,
+      verified: 0,
+      private: "excluded",
+    },
+    {
+      status: "ready",
+      stage: "validating",
+      files_checked: 5,
+      files_total: 5,
+      trusted: 4,
+      verified: 1,
+      catalog: { version: 2 },
+    },
+  ];
+  const progress = [];
+  await acquire_mesh_session(
+    async (route) =>
+      route === "/sessions/start" ? { id: "scan" } : states.shift(),
+    (state) => progress.push(state),
+    { sleep: async () => {} },
+  );
+  assert.deepEqual(progress[1], {
+    files_checked: 1,
+    stage: "validating",
+    files_total: 5,
+    trusted: 1,
+    verified: 0,
+  });
+  assert.equal(progress[2].trusted, 4);
+  assert.ok(!JSON.stringify(progress).includes("excluded"));
+});
+
 test("failed acquisitions close their reservation and old peers fall back only when start is absent", async () => {
   const calls = [];
   await assert.rejects(

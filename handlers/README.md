@@ -29,6 +29,8 @@ Route implementations mounted by the Admin service's root `index.js`.
   binary-double/decimal expressions for JSON numbers that MySQL rounds on parse.
 - `mesh_sync_session.js`: asynchronous inventory acquisition and progress polling,
   failed-acquisition cleanup, and compatibility with legacy peer endpoints.
+  Progress carries allowlisted scan/validation stages, current/total counts and
+  trusted receipt/full-check counters; unknown peer fields are never forwarded.
 - `mesh_sync.js`: version-2 numerical-generation/profile negotiation through the
   cheap authenticated peer `/identity` route before either store is reserved.
   Catalogs retain per-file verification and recovery counts; storage validation

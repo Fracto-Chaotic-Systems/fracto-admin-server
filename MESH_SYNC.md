@@ -35,10 +35,13 @@ namespaces use canonical JSON and ignore index fingerprints, coverage, packet
 timestamps and storage mode. Identity/catalog version 2 is required on both
 servers; older peers fail explicitly before a scan or repair starts.
 Storage layouts may differ: short codes map to each receiver's own `level` or
-`shortcode` directory layout. Each server reads the corresponding numerical
-tile for validation (downloading it through its configured loader if necessary),
-checks source SHA-256, and compares all mesh attributes with the current build
-algorithm. Different numerical data fails explicitly even if generation labels
+`shortcode` directory layout. On first verification each server reads the
+corresponding numerical tile, checks source SHA-256, and compares all attributes
+with the current build algorithm. A durable local receipt then trusts the exact
+compressed checksum for that source/profile namespace and validator version.
+Unchanged previews use file metadata and receipts; sender reads checksum bytes,
+and new imports are fully checked before publication. Different numerical data
+fails explicitly even if generation labels
 match. A declared different generation/profile requires configuration correction
 or a rebuild, rather than automatic relabeling.
 
@@ -67,6 +70,14 @@ reads before releasing the store; completed inventory observations remain durabl
 Both source identities are compared before either file scan; incompatible
 generations, profiles or protocol versions stop without scanning or repair.
 Update both admin and tiles services on both servers together.
+Status separates metadata scanning from receipt/source checks, with processed
+and total counts plus trusted receipts/full validations. The UI displays those
+phases rather than holding the scan's final count throughout source validation.
+Warm receipts survive restart and partial checks; detected file changes, errors,
+pending writes or source/profile/validator changes remove trust. Pre-receipt
+installations need one warm-up pass, including meshes recovered by earlier code.
+Numerical generations are assumed immutable; advance the generation label when
+the underlying data changes. Receipt metadata is never imported from a peer.
 Apply reacquires both stores and rejects changed preview catalogs. Mesh job
 queues cannot start generation while a store is reserved; sync cannot acquire
 a store with queued/running mesh jobs or pending mesh writes. Other terrain reads
@@ -94,6 +105,10 @@ resulting store and 16 MiB compressed per mesh,
 with the SDK's existing 16 MiB decompression limit. Larger inputs fail explicitly;
 there is no aggregate mesh-store byte limit and no numerical tile traversal.
 Destination disk capacity uses the existing tile/mesh free-space check.
+Cheap metadata walks remain linear in the number of existing meshes. Tens of
+millions of stored meshes need a future paged/incremental catalog protocol; the
+current 500,000-record bound remains enforced. Potential numerical tiles that
+have never been meshed do not participate in checking.
 
 The browser uses the same preview/conflict/progress UI as database sync, with
 independent session-storage job IDs and file/byte counters. Newest previews are

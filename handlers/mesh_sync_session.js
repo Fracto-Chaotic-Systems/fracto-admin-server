@@ -30,7 +30,21 @@ export async function acquire_mesh_session(
       });
     while (now() - started < timeout_ms) {
       const state = await send(`/sessions/${opened.id}/status`);
-      on_progress({ files_checked: Number(state.files_checked) || 0 });
+      const count = (value) =>
+        Number.isSafeInteger(value) && value >= 0 && value <= 500000
+          ? value
+          : 0;
+      on_progress({
+        files_checked: count(state.files_checked),
+        ...(["scanning", "validating"].includes(state.stage)
+          ? {
+              stage: state.stage,
+              files_total: count(state.files_total),
+              trusted: count(state.trusted),
+              verified: count(state.verified),
+            }
+          : {}),
+      });
       if (state.status === "ready")
         return { id: opened.id, catalog: state.catalog };
       if (state.status === "failed")
