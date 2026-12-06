@@ -32,7 +32,7 @@ beneath the configured tile volume/source directory.
 
 Both numerical-source generations and build profiles must match. Portable
 namespaces use canonical JSON and ignore index fingerprints, coverage, packet
-timestamps and storage mode. Identity/catalog version 2 is required on both
+timestamps and storage mode. Paged synchronization protocol 3 is required on both
 servers; older peers fail explicitly before a scan or repair starts.
 Storage layouts may differ: short codes map to each receiver's own `level` or
 `shortcode` directory layout. On first verification each server reads the
@@ -59,14 +59,13 @@ transfer. See the tiles terrain README for journal/crash and backup semantics.
 
 ## Consistency and recovery
 
-Preview acquires a short-lived reservation on each mesh store, reconciles file
-observations with the local inventory, and displays per-level counts, conflicts,
-and transfer totals. Reservations are released before the operator reviews it.
-Inventory acquisition starts a background scan and polls authenticated status
-requests, reporting checked-file counts in the preview progress text. This avoids
-the old four-minute HTTP deadline on large or initially cold mesh volumes.
-An acquisition is bounded to one hour. Abandoned scans finish their outstanding
-reads before releasing the store; completed inventory observations remain durable.
+Preview reserves each store and streams sorted keyset pages, displaying per-level
+counts, conflicts and transfer totals. Each page has at most 1,024 records and
+2 MiB of JSON. It checks file signatures and reuses receipts; unverified files
+receive source validation. There is no initial tree scan or whole-catalog array.
+Reservations are released before the operator reviews the preview. Async page
+checks are polled with progress and a one-hour deadline per page, with no overall
+job deadline. Both leases receive heartbeats while either side is checking.
 Both source identities are compared before either file scan; incompatible
 generations, profiles or protocol versions stop without scanning or repair.
 Update both admin and tiles services on both servers together.
@@ -78,7 +77,14 @@ pending writes or source/profile/validator changes remove trust. Pre-receipt
 installations need one warm-up pass, including meshes recovered by earlier code.
 Numerical generations are assumed immutable; advance the generation label when
 the underlying data changes. Receipt metadata is never imported from a peer.
-Apply reacquires both stores and rejects changed preview catalogs. Mesh job
+Apply reacquires both stores, streams a preflight comparison, and rejects changed
+preview digests before transferring anything. A bounded-memory JSONL transfer
+plan is spooled to admin-service disk, fsynced, then read sequentially. Set
+`FRACTO_MESH_SYNC_PLAN_DIR` to a writable directory with sufficient capacity
+(default: the OS temporary directory). A very large plan can require many GiB;
+storage failures abort preflight before copying. Plans are removed after success,
+failure or cancellation. After a process crash, an operator may remove abandoned
+`fracto-mesh-plan-*` directories while the admin service is stopped. Mesh job
 queues cannot start generation while a store is reserved; sync cannot acquire
 a store with queued/running mesh jobs or pending mesh writes. Other terrain reads
 remain available. External file writers must stay idle during synchronization.
@@ -91,28 +97,33 @@ atomically replaces the asset, and updates the inventory through its single
 service owner. Paths are derived only from validated short codes, and symbolic
 links/nonregular files in the destination path are rejected.
 
-Completed status requires both stores' compatible ready-file catalogs to have
+Completed status requires fresh paged checks of both stores' ready-file records to have
 the same checksums as the planned union. Changes or transfer failures never
 report success. Published files are retained on partial failure; preview again
 and retry, and already matching files are skipped. This is incremental retry,
 not a distributed rollback or a byte-offset resume of an incomplete file.
+**Stop mesh sync** cancels between outstanding operations, releases reservations
+after any in-flight source check finishes, and retains completed file transfers
+and receipts. A fresh preview resumes by skipping matching files.
 Abandoned reservations expire after five idle minutes; restarting the tiles
 service also releases its in-memory reservation. Incomplete temporary files are
 not exported. Successful publication is durable independently of the admin job.
 
-Transfers support up to 500,000 catalog records (64 MiB encoded catalog) per
-resulting store and 16 MiB compressed per mesh,
-with the SDK's existing 16 MiB decompression limit. Larger inputs fail explicitly;
-there is no aggregate mesh-store byte limit and no numerical tile traversal.
-Destination disk capacity uses the existing tile/mesh free-space check.
-Cheap metadata walks remain linear in the number of existing meshes. Tens of
-millions of stored meshes need a future paged/incremental catalog protocol; the
-current 500,000-record bound remains enforced. Potential numerical tiles that
-have never been meshed do not participate in checking.
+Protocol 3 removes the 500,000-record catalog limit. The tiles owner uses a
+disk-backed SQLite inventory with keyset indexes and aggregate counts. Legacy
+metadata migrates transactionally once; old files remain untouched. See the SDK
+terrain README for migration/recovery. Files remain limited to 16 MiB
+compressed/decompressed. Paging enumerates stored meshes, never potential tiles.
+Preview and verification remain O(stored meshes); first-time source checks and
+transfer bytes still require proportional I/O. Tests cover 500,001 actual indexed
+records and paged comparisons. Performance at 70 million needs deployment-scale
+measurement. Legacy protocol-2 catalog helpers retain old bounds for compatibility
+tests and are not used by the current admin workflow. Destination disk capacity
+uses the existing tile/mesh free-space check.
 
 The browser uses the same preview/conflict/progress UI as database sync, with
 independent session-storage job IDs and file/byte counters. Newest previews are
-retained in admin-service memory (three, expiring for apply after 30 minutes).
+retained in admin-service memory (three, expiring for apply 30 minutes after preview finishes).
 Administrator and trusted-Origin checks protect browser mutations. Peer requests
 use the dedicated pair secret, and internal mesh-store requests require the
 private service token before parsing transfer bodies.

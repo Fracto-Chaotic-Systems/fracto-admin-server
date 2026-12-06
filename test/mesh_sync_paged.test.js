@@ -1,0 +1,262 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { PagedMeshSyncJobs } from "../handlers/mesh_sync_paged.js";
+import { PagedMeshClient } from "../handlers/mesh_sync_paged_client.js";
+import {
+  check_mesh_page,
+  mesh_count,
+} from "@fracto/sdk/terrain/SyncProtocol.js";
+const identity = {
+  version: 3,
+  source_generation: "paged-test",
+  namespace: "a".repeat(32),
+  profile: { version: 1 },
+};
+const row = (code, sha = "b") => ({
+  short_code: code,
+  sha256: sha.repeat(64),
+  bytes: 100,
+  status: "ready",
+});
+
+test("both peer leases heartbeat while one page is still pending", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const left = endpoint(),
+    right = endpoint();
+  let release;
+  const gate = new Promise((r) => (release = r)),
+    calls = [];
+  const send = (server, name) => async (p, b) => {
+    calls.push([name, p]);
+    if (name === "left" && p.endsWith("/page")) await gate;
+    return server.send(p, b);
+  };
+  const clients = [
+    new PagedMeshClient(
+      send(left, "left"),
+      "local",
+      () => {},
+      () => {},
+    ),
+    new PagedMeshClient(
+      send(right, "right"),
+      "remote",
+      () => {},
+      () => {},
+    ),
+  ];
+  try {
+    await Promise.all(clients.map((c) => c.open()));
+    const waiting = clients[0].records().next();
+    t.mock.timers.tick(15000);
+    await Promise.resolve();
+    assert.ok(calls.some(([n, p]) => n === "left" && p.endsWith("/heartbeat")));
+    assert.ok(
+      calls.some(([n, p]) => n === "right" && p.endsWith("/heartbeat")),
+    );
+    release();
+    await waiting;
+  } finally {
+    release();
+    await Promise.all(clients.map((c) => c.close()));
+  }
+});
+
+test("unwritable preflight storage aborts before copying files", async () => {
+  const s = setup();
+  s.left.records.set("00", row("00"));
+  const id = s.jobs.create("http://lab").id;
+  await s.done(id);
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "mesh-plan-fail-")),
+    file = path.join(root, "occupied");
+  await fs.writeFile(file, "file");
+  const previous = process.env.FRACTO_MESH_SYNC_PLAN_DIR;
+  process.env.FRACTO_MESH_SYNC_PLAN_DIR = file;
+  try {
+    s.jobs.apply(id);
+    const result = await s.done(id);
+    assert.equal(result.error, "mesh_plan_storage_failed");
+    assert.equal(s.right.calls.writes, 0);
+    assert.equal(s.left.leases.size + s.right.leases.size, 0);
+  } finally {
+    if (previous === undefined) delete process.env.FRACTO_MESH_SYNC_PLAN_DIR;
+    else process.env.FRACTO_MESH_SYNC_PLAN_DIR = previous;
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+function endpoint(count = 0) {
+  const records = new Map(),
+    leases = new Map(),
+    calls = { pages: 0, writes: 0, reads: 0, max_page: 0 };
+  let make = (i) => row(i.toString(4).padStart(10, "0"));
+  const send = async (route, body = {}) => {
+    if (route === "/identity") return identity;
+    if (route === "/paged-sessions") {
+      const id = randomUUID(),
+        snapshot = randomUUID();
+      leases.set(id, { snapshot, total: count + records.size });
+      return { id, identity, snapshot, total: count + records.size };
+    }
+    const [, prefix, id, action, code] = route.split("/"),
+      s = leases.get(id);
+    assert.equal(prefix, "paged-sessions");
+    assert.ok(s, "lease must exist");
+    if (action === "close") {
+      leases.delete(id);
+      return {};
+    }
+    if (action === "heartbeat") return { alive: true };
+    if (action === "reset") {
+      Object.assign(s, { snapshot: randomUUID(), total: count + records.size });
+      return { snapshot: s.snapshot, total: s.total };
+    }
+    if (action === "page") {
+      assert.equal(body.snapshot, s.snapshot);
+      calls.pages++;
+      let page,
+        next_cursor = null;
+      if (count) {
+        const start = body.after ? parseInt(body.after, 4) + 1 : 0,
+          n = Math.min(count, start + body.limit);
+        page = Array.from({ length: n - start }, (_, i) => make(start + i));
+        if (n < count) next_cursor = page.at(-1).short_code;
+      } else {
+        const rows = [...records.values()]
+          .sort((a, b) => a.short_code.localeCompare(b.short_code))
+          .filter((r) => r.short_code > body.after);
+        page = rows.slice(0, body.limit);
+        if (rows.length > body.limit) next_cursor = page.at(-1).short_code;
+      }
+      calls.max_page = Math.max(calls.max_page, page.length);
+      s.page = {
+        snapshot: s.snapshot,
+        after: body.after,
+        records: page,
+        next_cursor,
+      };
+      return { status: "checking" };
+    }
+    if (action === "status")
+      return {
+        status: "ready",
+        files_checked: s.page.records.length,
+        trusted: s.page.records.length,
+        verified: 0,
+        recovered: 0,
+        rejected: 0,
+        page: s.page,
+      };
+    if (action === "read") {
+      calls.reads++;
+      assert.deepEqual(body.record, records.get(code));
+      return { data: "payload" };
+    }
+    if (action === "write") {
+      calls.writes++;
+      records.set(code, body.record);
+      return { written: true };
+    }
+    throw Error(`Unexpected ${route}`);
+  };
+  return { send, records, leases, calls, setMake: (fn) => (make = fn) };
+}
+function setup(left = endpoint(), right = endpoint()) {
+  const peer = { endpoint: "http://lab/api/admin", token: "test" },
+    jobs = new PagedMeshSyncJobs({
+      local: left.send,
+      remote: (_, p, b) => right.send(p, b),
+      peers: () => new Map([["http://lab", peer]]),
+    });
+  const done = async (id) => {
+    await jobs.jobs.get(id).completion;
+    return jobs.get(id);
+  };
+  return { left, right, jobs, done };
+}
+test(
+  "paged preview streams more than 500,000 rows, bounds conflicts, and closes both leases",
+  { timeout: 120000 },
+  async () => {
+    const s = setup(endpoint(500001), endpoint(500001));
+    s.right.setMake((i) => row(i.toString(4).padStart(10, "0"), "c"));
+    const job = await s.done(s.jobs.create("http://lab").id);
+    assert.equal(job.status, "ready");
+    assert.equal(job.conflict_count, 500001);
+    assert.equal(job.conflicts.length, 200);
+    assert.equal(job.tables[0].merged_rows, 500001);
+    assert.equal(s.left.calls.pages, 489);
+    assert.equal(s.left.calls.max_page, 1024);
+    assert.equal(s.left.leases.size + s.right.leases.size, 0);
+    assert.equal(JSON.stringify(job).includes("local_catalog"), false);
+    assert.ok(mesh_count(70000000));
+  },
+);
+test("paged apply shares disjoint records and conflicts, verifies the union, and retry skips matching files", async () => {
+  const s = setup();
+  s.left.records.set("00", row("00"));
+  s.left.records.set("01", row("01"));
+  s.right.records.set("01", row("01", "c"));
+  s.right.records.set("02", row("02"));
+  const id = s.jobs.create("http://lab").id;
+  assert.equal((await s.done(id)).status, "ready");
+  assert.throws(() => s.jobs.apply(id), /choose_conflict_server/);
+  s.jobs.apply(id, "local");
+  const result = await s.done(id);
+  assert.equal(result.status, "completed", result.error);
+  assert.equal(result.progress.files_processed, 3);
+  assert.deepEqual([...s.left.records].sort(), [...s.right.records].sort());
+  assert.equal(s.left.leases.size + s.right.leases.size, 0);
+  const retry = await s.done(s.jobs.create("http://lab").id);
+  assert.equal(retry.progress.files_total, 0);
+});
+test("changed preview aborts before any transfer and closes both stores", async () => {
+  const s = setup();
+  s.left.records.set("00", row("00"));
+  const id = s.jobs.create("http://lab").id;
+  await s.done(id);
+  s.left.records.set("01", row("01"));
+  s.jobs.apply(id);
+  const result = await s.done(id);
+  assert.equal(result.error, "mesh_snapshot_changed");
+  assert.equal(s.right.calls.writes, 0);
+  assert.equal(s.left.leases.size + s.right.leases.size, 0);
+});
+test("cancellation releases leases and preserves already published files", async () => {
+  const s = setup();
+  s.left.records.set("00", row("00"));
+  s.left.records.set("01", row("01"));
+  const id = s.jobs.create("http://lab").id;
+  await s.done(id);
+  const original = s.right.send;
+  s.jobs.remote = async (_, p, b) => {
+    const result = await original(p, b);
+    if (p.includes("/write/")) s.jobs.cancel(id);
+    return result;
+  };
+  s.jobs.apply(id);
+  const result = await s.done(id);
+  assert.equal(result.status, "cancelled");
+  assert.equal(s.right.records.size, 1);
+  assert.equal(s.left.leases.size + s.right.leases.size, 0);
+});
+test("page contracts reject stale snapshots, duplicate records, invalid cursors and extra fields", () => {
+  const valid = {
+    snapshot: "token",
+    after: "",
+    records: [row("00")],
+    next_cursor: null,
+  };
+  check_mesh_page(valid, "", "token");
+  for (const bad of [
+    { ...valid, snapshot: "old" },
+    { ...valid, records: [row("00"), row("00")] },
+    { ...valid, next_cursor: "01" },
+    { ...valid, records: [{ ...row("00"), private: "excluded" }] },
+  ])
+    assert.throws(() => check_mesh_page(bad, "", "token"));
+});

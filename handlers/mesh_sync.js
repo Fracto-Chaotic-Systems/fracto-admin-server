@@ -7,6 +7,7 @@ import {
 } from "@fracto/sdk/utils/SyncPeers.js";
 import { internal_service_headers } from "@fracto/sdk/utils/ServiceAuthorization.js";
 import { acquire_mesh_session } from "./mesh_sync_session.js";
+import { PagedMeshSyncJobs } from "./mesh_sync_paged.js";
 import {
   stable_json,
   valid_source_generation,
@@ -28,6 +29,7 @@ const safe = (fn) => async (req, res) => {
 };
 
 async function request(url, body, headers) {
+  const paged = url.includes("/paged-sessions");
   const payload = JSON.stringify(body);
   if (Buffer.byteLength(payload) > LIMIT)
     throw fail("mesh_transfer_limit", 413);
@@ -42,7 +44,15 @@ async function request(url, body, headers) {
   const chunks = [];
   for await (const chunk of response.body) {
     size += chunk.length;
-    if (size > CATALOG_LIMIT) throw fail("mesh_transfer_limit", 413);
+    if (
+      size >
+      (paged
+        ? url.includes("/read/")
+          ? LIMIT
+          : 2 * 1024 * 1024
+        : CATALOG_LIMIT)
+    )
+      throw fail("mesh_transfer_limit", 413);
     chunks.push(Buffer.from(chunk));
   }
   let result;
@@ -93,6 +103,54 @@ export function create_mesh_peer_router({
   router.post(
     "/identity",
     safe(async (_req, res) => res.json(await local("/identity"))),
+  );
+  const paged_sessions = new Map();
+  router.post(
+    "/paged-sessions",
+    safe(async (req, res) => {
+      const opened = await local("/paged-sessions");
+      if (res.destroyed) {
+        await local(`/paged-sessions/${opened.id}/close`).catch(() => {});
+        return;
+      }
+      paged_sessions.clear();
+      const id = randomUUID();
+      paged_sessions.set(id, { local_id: opened.id, owner: req.sync_owner });
+      res.json({ ...opened, id });
+    }),
+  );
+  router.post(
+    "/paged-sessions/:id/:action{/:code}",
+    safe(async (req, res) => {
+      const { id, action, code } = req.params,
+        entry = paged_sessions.get(id);
+      if (!entry || entry.owner !== req.sync_owner)
+        throw fail("mesh_session_expired", 404);
+      if (
+        ![
+          "close",
+          "status",
+          "heartbeat",
+          "reset",
+          "page",
+          "read",
+          "write",
+        ].includes(action) ||
+        (["read", "write"].includes(action)
+          ? !/^[0-3]{2,34}$/.test(code || "")
+          : code !== undefined)
+      )
+        throw fail("invalid_mesh_request", 400);
+      try {
+        const value = await local(
+          `/paged-sessions/${entry.local_id}/${action}${code ? `/${code}` : ""}`,
+          req.body,
+        );
+        res.json(value.id ? { ...value, id } : value);
+      } finally {
+        if (action === "close") paged_sessions.delete(id);
+      }
+    }),
   );
   router.post(
     ["/sessions", "/sessions/start"],
@@ -452,7 +510,13 @@ export class MeshSyncJobs {
   }
 }
 
-export function create_mesh_sync_router({ jobs = new MeshSyncJobs() } = {}) {
+export function create_mesh_sync_router({
+  jobs = new PagedMeshSyncJobs({
+    local: local_mesh_request,
+    remote: peer_mesh_request,
+    peers: () => configured_peers(),
+  }),
+} = {}) {
   const router = express.Router();
   router.get(
     "/peers",
@@ -481,6 +545,10 @@ export function create_mesh_sync_router({ jobs = new MeshSyncJobs() } = {}) {
         throw fail("invalid_mesh_request", 400);
       res.status(202).json(jobs.apply(req.params.id, req.body.preferred));
     }),
+  );
+  router.post(
+    "/jobs/:id/cancel",
+    safe(async (req, res) => res.status(202).json(jobs.cancel(req.params.id))),
   );
   return router;
 }
