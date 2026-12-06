@@ -15,6 +15,7 @@ import {
 } from "@fracto/sdk/terrain/Cache.js";
 import { mesh_relative_path } from "@fracto/sdk/terrain/Paths.js";
 import { PagedMeshSyncJobs } from "../handlers/mesh_sync_paged.js";
+import {mesh_request} from "../handlers/mesh_sync_transport.js";
 import {
   create_mesh_peer_router,
   peer_mesh_request,
@@ -48,6 +49,7 @@ test(
           Array.from({ length: 256 }, () => [2, 42]),
         ),
       );
+    let lost_prepare_reply=false;
     const make = async (name, codes) => {
       const root = path.join(directory, name);
       await fs.mkdir(root);
@@ -61,7 +63,10 @@ test(
           filename,
           encode_terrain_mesh(geometry, {
             short_code,
-            namespace: terrain_namespace(identity),
+            namespace:
+              name === "left" && short_code === "01"
+                ? "f".repeat(32)
+                : terrain_namespace(identity),
             source_generation: identity.source_generation,
           }).compressed,
         );
@@ -77,20 +82,12 @@ test(
       );
       fixtures.push(fixture);
       return async (p, b = {}) => {
-        const response = await fetch(fixture.base + "/internal/mesh-sync" + p, {
-          method: "POST",
-          headers: internal_service_headers({
-            "content-type": "application/json",
-          }),
-          body: JSON.stringify(b),
-        });
-        const value = await response.json();
-        if (!response.ok)
-          throw Object.assign(Error(value.error), {
-            code: value.error,
-            status: response.status,
-          });
-        return value;
+        return mesh_request(fixture.base+"/internal/mesh-sync"+p,b,internal_service_headers(),{sleep:async()=>{},
+          fetcher:async(url,options)=>{const response=await fetch(url,options);
+            if(name==="left"&&p.endsWith("/prepare/01")&&!lost_prepare_reply&&response.ok){
+              lost_prepare_reply=true;await response.arrayBuffer();throw Object.assign(new TypeError("fetch failed"),{cause:{code:"ECONNRESET"}});
+            }return response;
+          }});
       };
     };
     const left = await make("left", ["00", "01"]),
@@ -135,11 +132,28 @@ test(
     const id = jobs.create("http://lab").id;
     await jobs.jobs.get(id).completion;
     assert.equal(jobs.get(id).status, "ready", jobs.get(id).error);
-    assert.equal(jobs.get(id).verified, 3);
+    assert.equal(
+      jobs.get(id).verified,
+      0,
+      "preview must not rebuild source geometry",
+    );
+    assert.equal(jobs.get(id).unverified, 3);
     jobs.apply(id);
     await jobs.jobs.get(id).completion;
     assert.equal(jobs.get(id).status, "completed", jobs.get(id).error);
     assert.equal(jobs.get(id).progress.files_processed, 3);
+    assert.equal(lost_prepare_reply,true,"an acknowledged legacy repair must survive a lost prepare reply");
+    assert.equal(
+      jobs.get(id).recovered,
+      1,
+      "legacy recovery is deferred until the mesh is copied",
+    );
+    assert.ok(
+      (await fs.readdir(path.join(directory, "left"))).some((name) =>
+        name.startsWith("01.gz.pre-portable-"),
+      ),
+      "stale originals must survive deferred recovery",
+    );
     const retry = jobs.create("http://lab");
     await jobs.jobs.get(retry.id).completion;
     assert.equal(jobs.get(retry.id).trusted, 6);

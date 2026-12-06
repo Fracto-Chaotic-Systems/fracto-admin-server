@@ -75,12 +75,18 @@ export class MeshPlanFile {
         const row = JSON.parse(line);
         check_mesh_record(row.record);
         if (
-          row.record.status !== "ready" ||
+          !["ready", "stale"].includes(row.record.status) ||
+          !["keep", "copy"].includes(row.action) ||
           !["local", "remote"].includes(row.target) ||
           row.code !== row.record.short_code ||
           (row.expected !== null && !/^[a-f0-9]{64}$/.test(row.expected))
         )
           throw fail("mesh_plan_storage_failed", 507);
+        if (row.alternate !== null) {
+          check_mesh_record(row.alternate);
+          if (row.alternate.short_code !== row.code)
+            throw fail("mesh_plan_storage_failed", 507);
+        }
         yield row;
       }
     }

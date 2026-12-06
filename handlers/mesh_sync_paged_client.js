@@ -17,7 +17,11 @@ export class PagedMeshClient {
     if (this.lease_error) throw this.lease_error;
   }
   async open() {
-    const value = await this.send("/paged-sessions");
+    this.mode ||= "validated-v1";
+    const value = await this.send(
+      "/paged-sessions",
+      this.mode === "metadata-v1" ? { mode: this.mode } : {},
+    );
     if (
       !/^[a-f0-9-]{36}$/.test(value.id || "") ||
       !mesh_count(value.total) ||
@@ -25,6 +29,8 @@ export class PagedMeshClient {
     )
       throw fail("mesh_catalog_incompatible");
     this.id = value.id;
+    if (this.mode === "metadata-v1" && value.mode !== this.mode)
+      throw fail("mesh_catalog_incompatible");
     this.install(value);
     check_mesh_identity(value.identity);
     this.identity = value.identity;
@@ -91,11 +97,12 @@ export class PagedMeshClient {
           throw fail("mesh_catalog_incompatible");
         this.progress({
           side: this.side,
-          stage: "validating",
+          stage: this.mode === "metadata-v1" ? "catalog" : "validating",
           files_checked: this.processed + (state.files_checked || 0),
           files_total: this.total,
           trusted: state.trusted || 0,
           verified: state.verified || 0,
+          unverified: mesh_count(state.unverified) ? state.unverified : 0,
         });
         if (state.status === "failed")
           throw fail(state.error || "mesh_sync_storage_failed");
@@ -119,6 +126,7 @@ export class PagedMeshClient {
         verified: state.verified || 0,
         recovered: state.recovered || 0,
         rejected: state.rejected || 0,
+        unverified: mesh_count(state.unverified) ? state.unverified : 0,
       };
       if (page.next_cursor === null) break;
       after = page.next_cursor;
@@ -129,6 +137,30 @@ export class PagedMeshClient {
   async read(code, record) {
     this.active();
     return this.send(`/paged-sessions/${this.id}/read/${code}`, { record });
+  }
+  async prepare(code, record) {
+    this.active();
+    if (this.mode !== "metadata-v1") return { record, trusted: true };
+    const result = await this.send(
+      `/paged-sessions/${this.id}/prepare/${code}`,
+      { record },
+    );
+    check_mesh_page(
+      {
+        snapshot: this.snapshot,
+        after: "",
+        records: [result.record],
+        next_cursor: null,
+      },
+      "",
+      this.snapshot,
+    );
+    if (
+      result.record.short_code !== code ||
+      (result.record.status === "ready" && !result.trusted && !result.verified)
+    )
+      throw fail("mesh_invalid_response");
+    return result;
   }
   async write(code, body) {
     this.active();

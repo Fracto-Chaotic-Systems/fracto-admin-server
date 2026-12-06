@@ -8,13 +8,13 @@ import {
 import { internal_service_headers } from "@fracto/sdk/utils/ServiceAuthorization.js";
 import { acquire_mesh_session } from "./mesh_sync_session.js";
 import { PagedMeshSyncJobs } from "./mesh_sync_paged.js";
+import { mesh_request as request } from "./mesh_sync_transport.js";
 import {
   stable_json,
   valid_source_generation,
 } from "@fracto/sdk/terrain/Identity.js";
 
 const LIMIT = 24 * 1024 * 1024;
-const CATALOG_LIMIT = 64 * 1024 * 1024;
 const fail = (code, status = 409) =>
   Object.assign(new Error(code), { code, status });
 const hash = (value) =>
@@ -28,48 +28,6 @@ const safe = (fn) => async (req, res) => {
   }
 };
 
-async function request(url, body, headers) {
-  const paged = url.includes("/paged-sessions");
-  const payload = JSON.stringify(body);
-  if (Buffer.byteLength(payload) > LIMIT)
-    throw fail("mesh_transfer_limit", 413);
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json", ...headers },
-    body: payload,
-    redirect: "error",
-    signal: AbortSignal.timeout(240000),
-  });
-  let size = 0;
-  const chunks = [];
-  for await (const chunk of response.body) {
-    size += chunk.length;
-    if (
-      size >
-      (paged
-        ? url.includes("/read/")
-          ? LIMIT
-          : 2 * 1024 * 1024
-        : CATALOG_LIMIT)
-    )
-      throw fail("mesh_transfer_limit", 413);
-    chunks.push(Buffer.from(chunk));
-  }
-  let result;
-  try {
-    result = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  } catch {
-    throw fail(
-      response.status === 404
-        ? "mesh_catalog_incompatible"
-        : "mesh_invalid_response",
-      response.status >= 400 ? response.status : 502,
-    );
-  }
-  if (!response.ok)
-    throw fail(result.error || "mesh_sync_failed", response.status);
-  return result;
-}
 export const local_mesh_request = (path, body = {}, on_progress) => {
   if (!process.env.FRACTO_INTERNAL_SERVICE_TOKEN)
     throw fail("mesh_internal_token_missing", 503);
@@ -108,7 +66,9 @@ export function create_mesh_peer_router({
   router.post(
     "/paged-sessions",
     safe(async (req, res) => {
-      const opened = await local("/paged-sessions");
+      if (!req.body || Object.keys(req.body).some((k) => k !== "mode"))
+        throw fail("invalid_mesh_request", 400);
+      const opened = await local("/paged-sessions", req.body);
       if (res.destroyed) {
         await local(`/paged-sessions/${opened.id}/close`).catch(() => {});
         return;
@@ -135,8 +95,9 @@ export function create_mesh_peer_router({
           "page",
           "read",
           "write",
+          "prepare",
         ].includes(action) ||
-        (["read", "write"].includes(action)
+        (["read", "write", "prepare"].includes(action)
           ? !/^[0-3]{2,34}$/.test(code || "")
           : code !== undefined)
       )

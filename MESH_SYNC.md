@@ -21,7 +21,7 @@ beneath the configured tile volume/source directory.
   preference before apply.
   The preview reports the full conflict count with up to 200 examples to keep
   the browser responsive; the chosen preference applies to every conflict.
-- Proven legacy files are recovered during preview with exact original-byte
+- Proven legacy files are recovered as they are copied, with exact original-byte
   backups retained on their own server. Unverifiable invalid/stale files are
   reported and excluded as sources. A compatible valid
   copy on the other server can replace an invalid target at the same short code.
@@ -39,42 +39,51 @@ Storage layouts may differ: short codes map to each receiver's own `level` or
 corresponding numerical tile, checks source SHA-256, and compares all attributes
 with the current build algorithm. A durable local receipt then trusts the exact
 compressed checksum for that source/profile namespace and validator version.
-Unchanged previews use file metadata and receipts; sender reads checksum bytes,
+Unchanged previews use indexed metadata and receipts; sender reads checksum bytes,
 and new imports are fully checked before publication. Different numerical data
 fails explicitly even if generation labels
 match. A declared different generation/profile requires configuration correction
 or a rebuild, rather than automatic relabeling.
 
 Legacy files carry only the old index-dependent namespace. During an explicit
-preview, the tiles service validates each against the current numerical source
+transfer, the tiles service validates each against the current numerical source
 and profile before rewriting its portable header. An original-byte hard-link
 backup named `<shortcode>.gz.pre-portable-<original-sha256>` is retained locally;
 it is never served or shared. Backup failure prevents replacement. Backups also
 preserve rejected stale/invalid originals replaced by a verified peer during
-apply. Preview reports recovery and excluded-file counts. Missing sources,
+apply. The job reports recovery and excluded-file counts. Missing sources,
 corrupt geometry or incompatible profiles preserve their files and stay excluded; restore source
-access or rebuild, then preview again. Normal startup/retrieval never performs
-downloads or bulk migration. Preview may recover files even without applying a
-transfer. See the tiles terrain README for journal/crash and backup semantics.
+access or rebuild, then retry. Normal startup/retrieval never performs downloads
+or bulk migration. Metadata-only preview never modifies a mesh. See the tiles
+terrain README for crash and backup semantics. Conflicting legacy headers can
+produce provisional checksum conflicts; the selected valid source is recovered
+before copying. If that source is invalid, a valid counterpart can repair it.
 
 ## Consistency and recovery
 
 Preview reserves each store and streams sorted keyset pages, displaying per-level
 counts, conflicts and transfer totals. Each page has at most 1,024 records and
-2 MiB of JSON. It checks file signatures and reuses receipts; unverified files
-receive source validation. There is no initial tree scan or whole-catalog array.
+2 MiB of JSON. The `metadata-v1` mode reads indexed records and receipt metadata
+only: no filesystem walk/stat, gzip read, numerical download or geometry build.
+Ready and stale candidates participate in the preview; counts are estimates until
+transfer validation. Identical ready-file checksums need no further source check.
+There is no initial tree scan or whole-catalog array.
 Reservations are released before the operator reviews the preview. Async page
 checks are polled with progress and a one-hour deadline per page, with no overall
 job deadline. Both leases receive heartbeats while either side is checking.
 Both source identities are compared before either file scan; incompatible
 generations, profiles or protocol versions stop without scanning or repair.
 Update both admin and tiles services on both servers together.
-Status separates metadata scanning from receipt/source checks, with processed
-and total counts plus trusted receipts/full validations. The UI displays those
-phases rather than holding the scan's final count throughout source validation.
+Status labels metadata comparison separately from source validation during copy.
+Protocol 3 identities advertise `catalog_modes:["metadata-v1"]`; admin requests
+that mode on capable owners. Older protocol-3 owners keep their original checked
+pages, with an explicit source-validation label. Deploy the matching updates to
+all peers for fast previews on both sides.
 Warm receipts survive restart and partial checks; detected file changes, errors,
 pending writes or source/profile/validator changes remove trust. Pre-receipt
-installations need one warm-up pass, including meshes recovered by earlier code.
+installations validate files as they are copied rather than running a full warm-up
+pass before preview. Missing source access stops apply with an actionable error,
+preserving the existing file and its readiness classification.
 Numerical generations are assumed immutable; advance the generation label when
 the underlying data changes. Receipt metadata is never imported from a peer.
 Apply reacquires both stores, streams a preflight comparison, and rejects changed
@@ -92,6 +101,12 @@ remain available. External file writers must stay idle during synchronization.
 Files transfer individually with bounded memory. Both source and receiver check
 SHA-256, compressed length, short code, namespace, generation, numerical-source
 SHA-256 and complete geometry against the current build profile.
+For metadata-mode sessions, POST `/paged-sessions/:id/prepare/:code` pins the old
+record, checks the file signature, validates/reuses proof, and may safely recover
+its legacy header. It returns the actual ready record used for the transfer.
+The last prepare result is cached per session so an immediate retry after a lost
+reply does not lose its expected-record pin. Prepared checksums and byte counts
+feed the final union verification, including header changes during recovery.
 The receiver checks the current target checksum, writes a durable temporary file,
 atomically replaces the asset, and updates the inventory through its single
 service owner. Paths are derived only from validated short codes, and symbolic
@@ -102,6 +117,12 @@ the same checksums as the planned union. Changes or transfer failures never
 report success. Published files are retained on partial failure; preview again
 and retry, and already matching files are skipped. This is incremental retry,
 not a distributed rollback or a byte-offset resume of an incomplete file.
+Idempotent page/status/read/write/prepare operations retry transient connection
+failures up to twice. Opening a lease is never retried after an ambiguous reply.
+Control requests have a 30-second deadline; file operations have four minutes.
+Exhausted network/timeout errors expose fixed actionable codes and the failed
+phase, with safe structured diagnostics in admin logs. Arbitrary peer error text
+is never forwarded. Numerical HTTPS downloads abort after two minutes.
 **Stop mesh sync** cancels between outstanding operations, releases reservations
 after any in-flight source check finishes, and retains completed file transfers
 and receipts. A fresh preview resumes by skipping matching files.

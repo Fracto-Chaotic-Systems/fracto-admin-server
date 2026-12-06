@@ -92,15 +92,27 @@ test("unwritable preflight storage aborts before copying files", async () => {
 function endpoint(count = 0) {
   const records = new Map(),
     leases = new Map(),
-    calls = { pages: 0, writes: 0, reads: 0, max_page: 0 };
+    calls = { pages: 0, writes: 0, reads: 0, prepares: 0, max_page: 0 };
+  let metadata = false;
+  const rejected = new Set();
   let make = (i) => row(i.toString(4).padStart(10, "0"));
   const send = async (route, body = {}) => {
-    if (route === "/identity") return identity;
+    if (route === "/identity")
+      return {
+        ...identity,
+        ...(metadata ? { catalog_modes: ["metadata-v1"] } : {}),
+      };
     if (route === "/paged-sessions") {
       const id = randomUUID(),
         snapshot = randomUUID();
       leases.set(id, { snapshot, total: count + records.size });
-      return { id, identity, snapshot, total: count + records.size };
+      return {
+        id,
+        identity,
+        snapshot,
+        total: count + records.size,
+        ...(metadata ? { mode: body.mode } : {}),
+      };
     }
     const [, prefix, id, action, code] = route.split("/"),
       s = leases.get(id);
@@ -145,12 +157,34 @@ function endpoint(count = 0) {
       return {
         status: "ready",
         files_checked: s.page.records.length,
-        trusted: s.page.records.length,
+        trusted: metadata ? 0 : s.page.records.length,
+        unverified: metadata ? s.page.records.length : 0,
         verified: 0,
         recovered: 0,
         rejected: 0,
         page: s.page,
       };
+    if (action === "prepare") {
+      calls.prepares++;
+      assert.deepEqual(body.record, records.get(code));
+      const record = rejected.has(code)
+        ? { ...body.record, status: "invalid" }
+        : body.record.status === "stale"
+          ? {
+              ...body.record,
+              status: "ready",
+              sha256: "e".repeat(64),
+              bytes: 110,
+            }
+          : body.record;
+      records.set(code, record);
+      return {
+        record,
+        verified: !rejected.has(code),
+        rejected: rejected.has(code),
+        recovered: body.record.status === "stale" && !rejected.has(code),
+      };
+    }
     if (action === "read") {
       calls.reads++;
       assert.deepEqual(body.record, records.get(code));
@@ -163,7 +197,17 @@ function endpoint(count = 0) {
     }
     throw Error(`Unexpected ${route}`);
   };
-  return { send, records, leases, calls, setMake: (fn) => (make = fn) };
+  return {
+    send,
+    records,
+    leases,
+    calls,
+    rejected,
+    setMetadata: () => {
+      metadata = true;
+    },
+    setMake: (fn) => (make = fn),
+  };
 }
 function setup(left = endpoint(), right = endpoint()) {
   const peer = { endpoint: "http://lab/api/admin", token: "test" },
@@ -244,6 +288,50 @@ test("cancellation releases leases and preserves already published files", async
   assert.equal(s.right.records.size, 1);
   assert.equal(s.left.leases.size + s.right.leases.size, 0);
 });
+test("metadata previews do no source checks; apply skips unchanged files and recovers stale files lazily", async () => {
+  const s = setup();
+  s.left.setMetadata();
+  s.right.setMetadata();
+  s.left.records.set("00", row("00"));
+  s.right.records.set("00", row("00"));
+  s.left.records.set("01", { ...row("01"), status: "stale" });
+  const id = s.jobs.create("http://lab").id;
+  const preview = await s.done(id);
+  assert.equal(preview.status, "ready");
+  assert.equal(preview.verified, 0);
+  assert.equal(s.left.calls.prepares + s.right.calls.prepares, 0);
+  assert.equal(preview.progress.files_total, 1);
+  s.jobs.apply(id);
+  const result = await s.done(id);
+  assert.equal(result.status, "completed", result.error);
+  assert.equal(s.left.calls.prepares, 1);
+  assert.equal(result.recovered, 1);
+  assert.equal(s.left.records.get("01").sha256, "e".repeat(64));
+  assert.deepEqual(s.left.records.get("01"), s.right.records.get("01"));
+  assert.equal(
+    s.left.calls.reads,
+    1,
+    "identical ready meshes must not be reread",
+  );
+});
+
+test("rejected preferred sources fall back to a valid peer while preserving checksum preconditions", async () => {
+  const s = setup();
+  s.left.setMetadata();
+  s.right.setMetadata();
+  s.left.records.set("00", row("00"));
+  s.right.records.set("00", row("00", "c"));
+  s.left.rejected.add("00");
+  const id = s.jobs.create("http://lab").id;
+  await s.done(id);
+  s.jobs.apply(id, "local");
+  const result = await s.done(id);
+  assert.equal(result.status, "completed", result.error);
+  assert.equal(s.left.records.get("00").sha256, "c".repeat(64));
+  assert.equal(s.left.calls.prepares, 1);
+  assert.equal(s.right.calls.prepares, 1);
+});
+
 test("page contracts reject stale snapshots, duplicate records, invalid cursors and extra fields", () => {
   const valid = {
     snapshot: "token",

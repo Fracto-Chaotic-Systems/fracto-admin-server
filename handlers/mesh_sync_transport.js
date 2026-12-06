@@ -1,0 +1,113 @@
+const fail = (code, status) => Object.assign(Error(code), { code, status });
+const peer_errors = new Set([
+  "invalid_mesh_code",
+  "invalid_mesh_file",
+  "invalid_mesh_request",
+  "mesh_jobs_active",
+  "mesh_session_busy",
+  "mesh_session_expired",
+  "mesh_catalog_incompatible",
+  "mesh_catalog_limit",
+  "mesh_checksum_mismatch",
+  "mesh_file_limit",
+  "mesh_transfer_limit",
+  "mesh_source_mismatch",
+  "mesh_source_unavailable",
+  "mesh_tile_source_mismatch",
+  "mesh_content_mismatch",
+  "mesh_profile_mismatch",
+  "mesh_snapshot_changed",
+  "mesh_sync_storage_failed",
+  "mesh_connection_failed",
+  "mesh_request_timeout",
+  "mesh_internal_token_missing",
+  "mesh_sync_failed",
+  "unsafe_mesh_path",
+  "sync_peer_unauthorized",
+  "invalid_sync_peer_configuration",
+]);
+export function mesh_transport_error(error) {
+  if (error.status) return error;
+  const timeout =
+    error.name === "TimeoutError" ||
+    error.name === "AbortError" ||
+    String(error.cause?.code || error.code || "").includes("TIMEOUT");
+  return fail(
+    timeout ? "mesh_request_timeout" : "mesh_connection_failed",
+    timeout ? 504 : 502,
+  );
+}
+
+/** Retry only operations whose effects can be repeated after a lost reply. */
+export async function mesh_request(
+  url,
+  body,
+  headers,
+  {
+    fetcher = fetch,
+    sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+  } = {},
+) {
+  const pathname = new URL(url).pathname,
+    paged = pathname.includes("/paged-sessions");
+  const repeatable =
+    /\/(identity|status|page|heartbeat|reset|close)$/.test(pathname) ||
+    (paged && /\/(read|write|prepare)\/[0-3]{2,34}$/.test(pathname));
+  const payload = JSON.stringify(body),
+    limit = 24 * 1024 * 1024;
+  if (Buffer.byteLength(payload) > limit)
+    throw fail("mesh_transfer_limit", 413);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const file = /\/(read|write|prepare)\/[0-3]{2,34}$/.test(pathname);
+      const response = await fetcher(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headers },
+        body: payload,
+        redirect: "error",
+        signal: AbortSignal.timeout(paged && !file ? 30000 : 240000),
+      });
+      let size = 0;
+      const chunks = [];
+      for await (const chunk of response.body) {
+        size += chunk.length;
+        if (
+          size >
+          (paged
+            ? pathname.includes("/read/")
+              ? limit
+              : 2 * 1024 * 1024
+            : 64 * 1024 * 1024)
+        )
+          throw fail("mesh_transfer_limit", 413);
+        chunks.push(Buffer.from(chunk));
+      }
+      let value;
+      try {
+        value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      } catch {
+        throw fail(
+          response.status === 404
+            ? "mesh_catalog_incompatible"
+            : "mesh_invalid_response",
+          response.status >= 400 ? response.status : 502,
+        );
+      }
+      if(!value || typeof value!=="object" || Array.isArray(value))throw fail("mesh_invalid_response",502);
+      if (!response.ok)
+        throw fail(
+          peer_errors.has(value.error)
+            ? value.error
+            : [401, 403].includes(response.status)
+              ? "sync_peer_unauthorized"
+              : "mesh_sync_failed",
+          response.status,
+        );
+      return value;
+    } catch (error) {
+      if (error.status) throw error;
+      if (!repeatable || attempt >= 2) throw mesh_transport_error(error);
+      await sleep(250 * (attempt + 1));
+    }
+  }
+}
