@@ -22,6 +22,7 @@ const peer_errors = new Set([
   "mesh_request_timeout",
   "mesh_internal_token_missing",
   "mesh_sync_failed",
+  "mesh_invalid_response",
   "unsafe_mesh_path",
   "sync_peer_unauthorized",
   "invalid_sync_peer_configuration",
@@ -51,7 +52,9 @@ export async function mesh_request(
   const pathname = new URL(url).pathname,
     paged = pathname.includes("/paged-sessions");
   const repeatable =
-    /\/(identity|status|page|heartbeat|reset|close)$/.test(pathname) ||
+    /\/(identity|status|page|heartbeat|reset|close|batch-read|batch-write)$/.test(
+      pathname,
+    ) ||
     (paged && /\/(read|write|prepare)\/[0-3]{2,34}$/.test(pathname));
   const payload = JSON.stringify(body),
     limit = 24 * 1024 * 1024;
@@ -59,7 +62,9 @@ export async function mesh_request(
     throw fail("mesh_transfer_limit", 413);
   for (let attempt = 0; ; attempt++) {
     try {
-      const file = /\/(read|write|prepare)\/[0-3]{2,34}$/.test(pathname);
+      const file =
+        /\/(read|write|prepare)\/[0-3]{2,34}$/.test(pathname) ||
+        /\/(batch-read|batch-write|close)$/.test(pathname);
       const response = await fetcher(url, {
         method: "POST",
         headers: { "content-type": "application/json", ...headers },
@@ -74,7 +79,7 @@ export async function mesh_request(
         if (
           size >
           (paged
-            ? pathname.includes("/read/")
+            ? pathname.includes("/read/") || pathname.endsWith("/batch-read")
               ? limit
               : 2 * 1024 * 1024
             : 64 * 1024 * 1024)
@@ -93,7 +98,8 @@ export async function mesh_request(
           response.status >= 400 ? response.status : 502,
         );
       }
-      if(!value || typeof value!=="object" || Array.isArray(value))throw fail("mesh_invalid_response",502);
+      if (!value || typeof value !== "object" || Array.isArray(value))
+        throw fail("mesh_invalid_response", 502);
       if (!response.ok)
         throw fail(
           peer_errors.has(value.error)

@@ -96,6 +96,8 @@ export function create_mesh_peer_router({
           "read",
           "write",
           "prepare",
+          "batch-read",
+          "batch-write",
         ].includes(action) ||
         (["read", "write", "prepare"].includes(action)
           ? !/^[0-3]{2,34}$/.test(code || "")

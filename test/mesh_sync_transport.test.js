@@ -7,7 +7,13 @@ const disconnected = () =>
     cause: { code: "ECONNRESET" },
   });
 test("status requests and idempotent writes retry lost replies without exposing transport details", async () => {
-  for (const action of ["status", "write/00", "prepare/00"]) {
+  for (const action of [
+    "status",
+    "write/00",
+    "prepare/00",
+    "batch-read",
+    "batch-write",
+  ]) {
     let calls = 0;
     const delays = [];
     const result = await mesh_request(

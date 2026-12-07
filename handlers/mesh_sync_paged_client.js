@@ -5,6 +5,8 @@ import {
   mesh_count,
   mesh_sync_error as fail,
   MESH_PAGE_SIZE,
+  MESH_BATCH_FILES,
+  MESH_BATCH_BYTES,
 } from "@fracto/sdk/terrain/SyncProtocol.js";
 import { stable_json } from "@fracto/sdk/terrain/Identity.js";
 
@@ -34,6 +36,7 @@ export class PagedMeshClient {
     this.install(value);
     check_mesh_identity(value.identity);
     this.identity = value.identity;
+    this.batch = value.identity.transfer_modes?.includes("batch-v1") === true;
     this.timer = setInterval(async () => {
       if (this.heartbeating) return;
       this.heartbeating = true;
@@ -165,6 +168,91 @@ export class PagedMeshClient {
   async write(code, body) {
     this.active();
     return this.send(`/paged-sessions/${this.id}/write/${code}`, body);
+  }
+  async read_many(records) {
+    this.active();
+    if (
+      records.length < 1 ||
+      records.length > MESH_BATCH_FILES ||
+      records.reduce((n, r) => n + r.bytes, 0) > MESH_BATCH_BYTES
+    )
+      throw fail("mesh_transfer_limit", 413);
+    let results;
+    if (this.batch && records.length > 1) {
+      const value = await this.send(`/paged-sessions/${this.id}/batch-read`, {
+        records,
+      });
+      results = value.records;
+      if (!Array.isArray(results) || results.length !== records.length)
+        throw fail("mesh_invalid_response");
+    } else {
+      results = [];
+      for (const row of records) {
+        this.active();
+        const prepared = await this.prepare(row.short_code, row);
+        results.push(
+          prepared.record.status === "ready"
+            ? {
+                ...prepared,
+                ...(await this.read(row.short_code, prepared.record)),
+              }
+            : prepared,
+        );
+      }
+    }
+    let total = 0;
+    for (const [i, result] of results.entries()) {
+      check_mesh_page(
+        {
+          snapshot: this.snapshot,
+          after: "",
+          records: [result.record],
+          next_cursor: null,
+        },
+        "",
+        this.snapshot,
+      );
+      if (result.record.short_code !== records[i].short_code)
+        throw fail("mesh_invalid_response");
+      if (result.record.status === "ready") {
+        if (
+          typeof result.data !== "string" ||
+          result.data.length > Math.ceil(result.record.bytes / 3) * 4 ||
+          (!result.trusted && !result.verified)
+        )
+          throw fail("mesh_invalid_response");
+        total += result.record.bytes;
+      }
+    }
+    if (total > MESH_BATCH_BYTES) throw fail("mesh_transfer_limit", 413);
+    return results;
+  }
+  async write_many(transfers) {
+    this.active();
+    if (
+      transfers.length < 1 ||
+      transfers.length > MESH_BATCH_FILES ||
+      transfers.reduce((n, t) => n + t.record.bytes, 0) > MESH_BATCH_BYTES
+    )
+      throw fail("mesh_transfer_limit", 413);
+    if (this.batch && transfers.length > 1) {
+      const value = await this.send(`/paged-sessions/${this.id}/batch-write`, {
+        transfers,
+      });
+      if (
+        !Array.isArray(value.results) ||
+        value.results.length !== transfers.length ||
+        value.results.some((r) => !r?.stored && !r?.reused)
+      )
+        throw fail("mesh_invalid_response");
+      return value.results;
+    }
+    const results = [];
+    for (const transfer of transfers) {
+      this.active();
+      results.push(await this.write(transfer.record.short_code, transfer));
+    }
+    return results;
   }
 }
 

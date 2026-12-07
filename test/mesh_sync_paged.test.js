@@ -7,6 +7,11 @@ import path from "node:path";
 import { PagedMeshSyncJobs } from "../handlers/mesh_sync_paged.js";
 import { PagedMeshClient } from "../handlers/mesh_sync_paged_client.js";
 import {
+  ordered_pipeline,
+  transfer_groups,
+  transfer_mesh_plan,
+} from "../handlers/mesh_sync_transfer.js";
+import {
   check_mesh_page,
   mesh_count,
 } from "@fracto/sdk/terrain/SyncProtocol.js";
@@ -330,6 +335,148 @@ test("rejected preferred sources fall back to a valid peer while preserving chec
   assert.equal(s.left.records.get("00").sha256, "c".repeat(64));
   assert.equal(s.left.calls.prepares, 1);
   assert.equal(s.right.calls.prepares, 1);
+});
+
+test("bounded pipeline overlaps two groups and consumes results in source order", async () => {
+  let release, startedSecond;
+  const first = new Promise((r) => (release = r)),
+    second = new Promise((r) => (startedSecond = r));
+  let active = 0,
+    max = 0;
+  const seen = [];
+  const completion = ordered_pipeline(
+    [1, 2, 3],
+    async (n) => {
+      active++;
+      max = Math.max(max, active);
+      try {
+        if (n === 1) await first;
+        if (n === 2) startedSecond();
+        return n;
+      } finally {
+        active--;
+      }
+    },
+    (n) => seen.push(n),
+    () => {},
+  );
+  await second;
+  assert.equal(max, 2);
+  assert.deepEqual(seen, []);
+  release();
+  await completion;
+  assert.deepEqual(seen, [1, 2, 3]);
+});
+test("pipeline failure waits for in-flight work and prevents queued publications", async () => {
+  let release, failed;
+  const gate = new Promise((r) => (release = r)),
+    failureStarted = new Promise((r) => (failed = r)),
+    error = Error("failed");
+  let published = 0,
+    active = 0;
+  const completion = ordered_pipeline(
+    [1, 2, 3],
+    async (n, check) => {
+      active++;
+      try {
+        if (n === 2) {
+          failed();
+          throw error;
+        }
+        await gate;
+        check();
+        published++;
+        return n;
+      } finally {
+        active--;
+      }
+    },
+    () => {},
+    () => {},
+  );
+  await failureStarted;
+  await new Promise((r) => setImmediate(r));
+  release();
+  await assert.rejects(completion, error);
+  assert.equal(active, 0);
+  assert.equal(published, 0);
+});
+test("transfer groups cap file count and bytes, with oversized single-file compatibility", async () => {
+  const rows = Array.from({ length: 11 }, (_, i) => ({
+    code: i.toString(4).padStart(3, "0"),
+    action: "copy",
+    target: "remote",
+    record: { ...row(i.toString(4).padStart(3, "0")), bytes: 4 * 1024 * 1024 },
+  }));
+  const groups = [];
+  for await (const group of transfer_groups(rows)) groups.push(group);
+  assert.deepEqual(
+    groups.map((g) => g.length),
+    [3, 3, 3, 2],
+  );
+  const big = {
+    ...rows[0],
+    record: { ...rows[0].record, bytes: 16 * 1024 * 1024 },
+  };
+  const sizes = [];
+  for await (const group of transfer_groups([big, ...rows.slice(1, 3)]))
+    sizes.push(group.length);
+  assert.deepEqual(sizes, [1, 2]);
+});
+test("pipeline overlaps source preparation with destination writes while each owner stays serial", async () => {
+  const events = [];
+  let sourceBusy = 0,
+    targetBusy = 0;
+  const left = {
+    read_many: async (records) => {
+      assert.equal(sourceBusy++, 0);
+      events.push("read");
+      await new Promise((r) => setTimeout(r, 15));
+      sourceBusy--;
+      return records.map((record) => ({
+        record,
+        trusted: true,
+        data: "payload",
+      }));
+    },
+  };
+  const right = {
+    write_many: async (records) => {
+      assert.equal(targetBusy++, 0);
+      events.push("write-start");
+      await new Promise((r) => setTimeout(r, 40));
+      events.push("write-end");
+      targetBusy--;
+      return records.map(() => ({ stored: true }));
+    },
+  };
+  const rows = Array.from({ length: 12 }, (_, i) => ({
+    code: i.toString(4).padStart(3, "0"),
+    target: "remote",
+    record: row(i.toString(4).padStart(3, "0")),
+    expected: null,
+    alternate: null,
+    action: "copy",
+  }));
+  const job = {
+    progress: {
+      files_total: 12,
+      files_processed: 0,
+      bytes_total: 1200,
+      bytes_transferred: 0,
+    },
+    trusted: 0,
+    verified: 0,
+    recovered: 0,
+  };
+  await transfer_mesh_plan(job, left, right, rows, () => {});
+  assert.ok(
+    events.indexOf("read", 1) < events.indexOf("write-end"),
+    "next source group must start before the first write finishes",
+  );
+  assert.equal(job.progress.files_processed, 12);
+  assert.equal(job.performance.files_transferred, 12);
+  assert.ok(job.performance.files_per_second > 0);
 });
 
 test("page contracts reject stale snapshots, duplicate records, invalid cursors and extra fields", () => {

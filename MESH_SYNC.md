@@ -154,6 +154,39 @@ with `FRACTO_AUTH_MODE=none`, authentication not required, and an exact
 `FRACTO_UI_ORIGIN`. This permits only the sync workflow from that origin; other
 administrator actions and peer-secret requirements remain unchanged.
 
+## Transfer throughput
+
+Peers advertising `transfer_modes:["batch-v1"]` support authenticated
+`/paged-sessions/:id/batch-read` (`{records}`) and `/batch-write` (`{transfers}`).
+A batch contains at most eight distinct short codes and 16 MiB of compressed
+mesh data; the existing 24 MiB JSON transport limit remains enforced. Normal
+grouping targets 12 MiB to leave room for recovered portable headers; larger
+single meshes retain the existing single-file route and 16 MiB file bound.
+
+The coordinator keeps at most two groups in flight. It prepares the next source
+group while publishing the current group on the other server. Each owner still
+receives only one operation at a time. Within a batch, independent numerical-tile
+reads overlap, while inventory updates and durable publication stay serialized.
+The expected union is hashed in original shortcode order even when groups finish
+out of order. Matching files continue to be skipped without reading their bytes.
+
+Batch publication is atomic per file, not per group. A failure can leave a subset
+published; retries deduplicate each file by checksum. Sender caches retain only
+the last bounded batch so lost replies after legacy repair can be retried safely.
+Failures/cancellation stop queued operations, wait for active operations, then
+release reservations. Already published files and receipts remain durable.
+The UI shows acknowledged mesh files per second, averaged over transfer time;
+preview/preflight time is excluded. Older peers use single-file calls through the
+same bounded pipeline. Update both admin and tiles services plus the root SDK on
+both peers for batch acceleration. Activating new code requires restarting the
+services; stop the active sync first, then preview again to skip completed files.
+
+The controlled HTTP regression benchmark uses nine approximately 0.7 MiB meshes,
+80 ms simulated numerical-read latency, real gzip files and validation on both
+ends. It reports serial versus pipelined/batched duration, and separately verifies
+lost sender/receiver replies. Its speedup is not a promise for a particular lab;
+disk speed, source latency, CPU and network throughput still determine the rate.
+
 ## Verification
 
 From the root: `npm run test:mesh-sync`.

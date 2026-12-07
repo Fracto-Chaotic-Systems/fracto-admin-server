@@ -7,6 +7,7 @@ import {
 import { stable_json } from "@fracto/sdk/terrain/Identity.js";
 import { PagedMeshClient, merged_meshes } from "./mesh_sync_paged_client.js";
 import { MeshPlanFile } from "./mesh_sync_plan_file.js";
+import { transfer_mesh_plan } from "./mesh_sync_transfer.js";
 
 const fingerprint = () => createHash("sha256");
 export class PagedMeshSyncJobs {
@@ -55,9 +56,24 @@ export class PagedMeshSyncJobs {
           ? "partial"
           : "failed";
     job.error = e.status ? e.code : "mesh_sync_failed";
-    if(job.error!=="mesh_sync_cancelled")console.warn(JSON.stringify({event:"mesh_sync_failed",code:job.error,
-      phase:job.phase,side:job.inventory_progress?.side,
-      kind:["Error","TypeError","RangeError","AbortError","TimeoutError"].includes(e.name)?e.name:"Error"}));
+    if (job.error !== "mesh_sync_cancelled")
+      console.warn(
+        JSON.stringify({
+          event: "mesh_sync_failed",
+          code: job.error,
+          phase: job.phase,
+          side: job.inventory_progress?.side,
+          kind: [
+            "Error",
+            "TypeError",
+            "RangeError",
+            "AbortError",
+            "TimeoutError",
+          ].includes(e.name)
+            ? e.name
+            : "Error",
+        }),
+      );
     delete job.inventory_progress;
   }
   cancel(id) {
@@ -233,53 +249,13 @@ export class PagedMeshSyncJobs {
       job.verified = 0;
       job.trusted = 0;
       delete job.inventory_progress;
-      const expected_union = fingerprint();
-      for await (const transfer of plan.rows()) {
-        this.active(job);
-        if (transfer.action === "keep") {
-          expected_union.update(stable_json(transfer.record) + "\n");
-          continue;
-        }
-        job.phase = `Sharing mesh ${transfer.code}`;
-        let source = transfer.target === "local" ? right : left,
-          target = transfer.target === "local" ? left : right,
-          expected = transfer.expected;
-        job.phase = `Validating mesh ${transfer.code} for transfer`;
-        let prepared = await source.prepare(transfer.code, transfer.record);
-        for (const key of ["trusted", "verified", "recovered"])
-          job[key] += Number(Boolean(prepared[key]));
-        if (
-          prepared.record.status !== "ready" &&
-          transfer.alternate &&
-          ["ready", "stale"].includes(transfer.alternate.status)
-        ) {
-          [source, target] = [target, source];
-          expected = prepared.record.sha256;
-          prepared = await source.prepare(transfer.code, transfer.alternate);
-          for (const key of ["trusted", "verified", "recovered"])
-            job[key] += Number(Boolean(prepared[key]));
-        }
-        job.progress.bytes_total -= transfer.record.bytes;
-        if (prepared.record.status !== "ready") {
-          job.skipped = (job.skipped || 0) + 1;
-          job.progress.files_processed++;
-          continue;
-        }
-        const record = prepared.record;
-        job.progress.bytes_total += record.bytes;
-        const bytes = await source.read(transfer.code, record);
-        job.phase = `Sharing mesh ${transfer.code}`;
-        job.transfer_started = true;
-        await target.write(transfer.code, {
-          ...bytes,
-          record,
-          expected,
-        });
-        expected_union.update(stable_json(record) + "\n");
-        job.progress.files_processed++;
-        job.progress.bytes_transferred += record.bytes;
-      }
-      const expected_hash = expected_union.digest("hex");
+      const expected_hash = await transfer_mesh_plan(
+        job,
+        left,
+        right,
+        plan.rows(),
+        () => this.active(job),
+      );
       job.phase = "Verifying paged mesh checksums";
       await Promise.all(clients.map((c) => c.reset()));
       for (const client of clients) {
