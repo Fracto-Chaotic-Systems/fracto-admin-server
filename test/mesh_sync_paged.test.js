@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { PagedMeshSyncJobs } from "../handlers/mesh_sync_paged.js";
 import { PagedMeshClient } from "../handlers/mesh_sync_paged_client.js";
+import { mesh_validation_receipt } from "@fracto/sdk/terrain/PeerValidation.js";
 import {
   ordered_pipeline,
   transfer_groups,
@@ -26,6 +27,51 @@ const row = (code, sha = "b") => ({
   sha256: sha.repeat(64),
   bytes: 100,
   status: "ready",
+});
+
+test("validation assertions are forwarded only to capable matching peers, including single-file fallback", async () => {
+  const sent = [],
+    client = new PagedMeshClient(
+      async (url, body) => {
+        sent.push(body);
+        return { stored: true };
+      },
+      "remote",
+      () => {},
+      () => {},
+    );
+  client.id = "test";
+  client.identity = identity;
+  const record = row("00"),
+    validation = mesh_validation_receipt("00", record, identity);
+  const transfer = {
+    record,
+    data: "data",
+    expected: null,
+    validation,
+    trusted: true,
+  };
+  await client.write_many([transfer]);
+  assert.deepEqual(
+    Object.keys(sent.at(-1)).sort(),
+    ["data", "expected", "record"],
+    "old peers must receive the original DTO",
+  );
+  client.peer_validation = true;
+  await client.write_many([transfer]);
+  assert.deepEqual(sent.at(-1).validation, validation);
+  assert.equal(
+    sent.at(-1).trusted,
+    undefined,
+    "arbitrary trust flags cannot be forwarded",
+  );
+  await client.write_many([
+    { ...transfer, validation: { ...validation, version: 999 } },
+  ]);
+  assert.equal(sent.at(-1).validation, undefined);
+  client.identity = { ...identity, source_generation: "changed" };
+  await client.write_many([transfer]);
+  assert.equal(sent.at(-1).validation, undefined);
 });
 
 test("both peer leases heartbeat while one page is still pending", async (t) => {

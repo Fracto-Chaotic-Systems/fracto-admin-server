@@ -158,6 +158,7 @@ export async function transfer_mesh_plan(job, left, right, rows, active) {
           record: result.record,
           data: result.data,
           expected: row.expected,
+          validation: result.validation,
         });
       } else fallback.push({ i, row, result });
     }
@@ -181,6 +182,7 @@ export async function transfer_mesh_plan(job, left, right, rows, active) {
                 record: other.record,
                 data: other.data,
                 expected: result.record.sha256,
+                validation: other.validation,
               },
             ],
             check,

@@ -9,6 +9,10 @@ import {
   MESH_BATCH_BYTES,
 } from "@fracto/sdk/terrain/SyncProtocol.js";
 import { stable_json } from "@fracto/sdk/terrain/Identity.js";
+import {
+  MESH_PEER_VALIDATION,
+  matches_peer_validation,
+} from "@fracto/sdk/terrain/PeerValidation.js";
 
 export class PagedMeshClient {
   constructor(send, side, progress, check) {
@@ -37,6 +41,8 @@ export class PagedMeshClient {
     check_mesh_identity(value.identity);
     this.identity = value.identity;
     this.batch = value.identity.transfer_modes?.includes("batch-v1") === true;
+    this.peer_validation =
+      value.identity.transfer_modes?.includes(MESH_PEER_VALIDATION) === true;
     this.timer = setInterval(async () => {
       if (this.heartbeating) return;
       this.heartbeating = true;
@@ -167,7 +173,26 @@ export class PagedMeshClient {
   }
   async write(code, body) {
     this.active();
-    return this.send(`/paged-sessions/${this.id}/write/${code}`, body);
+    return this.send(
+      `/paged-sessions/${this.id}/write/${code}`,
+      this.transfer_body(body),
+    );
+  }
+  transfer_body({ record, data, expected, validation }) {
+    return {
+      record,
+      data,
+      expected,
+      ...(this.peer_validation &&
+      matches_peer_validation(
+        validation,
+        record.short_code,
+        record,
+        this.identity,
+      )
+        ? { validation }
+        : {}),
+    };
   }
   async read_many(records) {
     this.active();
@@ -214,6 +239,16 @@ export class PagedMeshClient {
       );
       if (result.record.short_code !== records[i].short_code)
         throw fail("mesh_invalid_response");
+      if (
+        !this.peer_validation ||
+        !matches_peer_validation(
+          result.validation,
+          result.record.short_code,
+          result.record,
+          this.identity,
+        )
+      )
+        delete result.validation;
       if (result.record.status === "ready") {
         if (
           typeof result.data !== "string" ||
@@ -229,6 +264,7 @@ export class PagedMeshClient {
   }
   async write_many(transfers) {
     this.active();
+    transfers = transfers.map((item) => this.transfer_body(item));
     if (
       transfers.length < 1 ||
       transfers.length > MESH_BATCH_FILES ||

@@ -193,9 +193,15 @@ test(
       (await controls[0].request("metrics")).max_active_reads >= 8,
       "the sender must overlap eight independent source reads",
     );
-    assert.ok(
-      (await controls[1].request("metrics")).max_active_reads >= 8,
-      "the receiver must overlap eight independent source reads",
+    assert.equal(
+      (await controls[0].request("metrics")).tile_reads,
+      8,
+      "unverified and stale source meshes receive full validation exactly once",
+    );
+    assert.equal(
+      (await controls[1].request("metrics")).tile_reads,
+      1,
+      "trusted transfers must not rebuild geometry at the receiver; only its own outgoing mesh needs validation",
     );
     assert.equal(
       lost_prepare_reply,

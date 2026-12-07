@@ -156,6 +156,20 @@ administrator actions and peer-secret requirements remain unchanged.
 
 ## Transfer throughput
 
+`validated-peer-v1` is an optional transfer capability. The sender attaches a
+`validation` assertion bound to shortcode, exact compressed SHA-256/length,
+validator version, source generation, namespace and complete build profile after
+checking the actual bytes against its durable receipt. Unverified or stale files
+receive full source/geometry validation (and safe legacy repair) first. The
+coordinator forwards only matching assertions, and only to peers advertising this
+capability. Pair-secret authentication and lease ownership remain required.
+Browser job inputs cannot supply assertions. A receiving peer checks the byte
+checksum, bounded gzip/attribute format, dimensions and portable header identity,
+then publishes durably and creates its own receipt without repeating numerical
+downloads/geometry reconstruction. Missing or incompatible assertions and older
+peers retain full validation. This is trust in configured peers, not a signature;
+accepted proof can be reused when those peers subsequently share the same bytes.
+
 Peers advertising `transfer_modes:["batch-v1"]` support authenticated
 `/paged-sessions/:id/batch-read` (`{records}`) and `/batch-write` (`{transfers}`).
 A batch contains at most eight distinct short codes and 16 MiB of compressed
@@ -182,8 +196,8 @@ both peers for batch acceleration. Activating new code requires restarting the
 services; stop the active sync first, then preview again to skip completed files.
 
 The controlled HTTP regression benchmark uses nine approximately 0.7 MiB meshes,
-80 ms simulated numerical-read latency, real gzip files and validation on both
-ends. It reports serial versus pipelined/batched duration, and separately verifies
+80 ms simulated numerical-read latency, real gzip files, full sender validation
+and receipt-aware receiver validation. It reports serial versus pipelined/batched duration, and separately verifies
 lost sender/receiver replies. Its speedup is not a promise for a particular lab;
 disk speed, source latency, CPU and network throughput still determine the rate.
 
