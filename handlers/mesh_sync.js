@@ -1,3 +1,4 @@
+import { check_division } from "@fracto/sdk/terrain/LevelAssignment.js";
 import express from "express";
 import { randomUUID, createHash } from "node:crypto";
 import {
@@ -58,6 +59,10 @@ export function create_mesh_peer_router({
   const router = express.Router(),
     sessions = new Map();
   router.use(require_sync_peer(peers), express.json({ limit: LIMIT }));
+  router.post(
+    "/levels",
+    safe(async (req, res) => res.json(await local("/levels", req.body))),
+  );
   router.post(
     "/identity",
     safe(async (_req, res) => res.json(await local("/identity"))),
@@ -513,5 +518,85 @@ export function create_mesh_sync_router({
     "/jobs/:id/cancel",
     safe(async (req, res) => res.status(202).json(jobs.cancel(req.params.id))),
   );
+  return router;
+}
+
+// A server grants new levels only after BOTH old grants have been suspended.
+// Use the exact revision returned by prepare, never a fresh status on retry.
+export function create_mesh_levels_router({
+  local = local_mesh_request,
+  remote = peer_mesh_request,
+  peers = () => configured_peers(),
+} = {}) {
+  const router = express.Router();
+  const handle = (save) =>
+    safe(async (req, res) => {
+      const body = req.body ?? {};
+      const peer = peers().get(normalize_peer(body.server_url));
+      if (!peer) throw fail("sync_peer_not_configured", 400);
+      const send = [
+        (payload) => local("/levels", payload),
+        (payload) => remote(peer, "/levels", payload),
+      ];
+      const states = await Promise.all(
+        send.map((call) => call({ action: "status" })),
+      );
+      if (
+        states.some(
+          (s, i) =>
+            !s?.id ||
+            !s.revision ||
+            typeof s.busy !== "boolean" ||
+            s.id === states[1 - i]?.id ||
+            (s.partner && s.partner !== states[1 - i]?.id),
+        )
+      )
+        throw fail("mesh_partner_mismatch");
+      if (!save) return res.json({ local: states[0], remote: states[1] });
+      const lists = check_division(body.local, body.remote);
+      if (states.some((s) => s.busy)) throw fail("mesh_jobs_active");
+      if (
+        states[0].revision !== body.local_revision ||
+        states[1].revision !== body.remote_revision
+      )
+        throw fail("mesh_assignment_changed");
+      const staged = [];
+      for (const [i, call] of send.entries()) {
+        const { id, revision } = states[i],
+          partner = states[1 - i].id;
+        const next = await call({
+          action: "prepare",
+          id,
+          revision,
+          partner,
+          levels: lists[i],
+          other: lists[1 - i],
+        });
+        if (
+          !next?.pending ||
+          next.id !== id ||
+          next.partner !== partner ||
+          !next.revision ||
+          next.revision === revision ||
+          JSON.stringify(next.levels) !== JSON.stringify(lists[i])
+        )
+          throw fail("mesh_assignment_changed");
+        staged.push({ action: "commit", id, partner, revision: next.revision });
+      }
+      const result = await Promise.all(send.map((call, i) => call(staged[i])));
+      if (
+        result.some(
+          (s, i) =>
+            s?.id !== states[i].id ||
+            s.pending ||
+            !s.revision ||
+            JSON.stringify(s.levels) !== JSON.stringify(lists[i]),
+        )
+      )
+        throw fail("mesh_assignment_changed");
+      res.json({ local: result[0], remote: result[1] });
+    });
+  router.post("/status", handle(false));
+  router.post("/save", handle(true));
   return router;
 }

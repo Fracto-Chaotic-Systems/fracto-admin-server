@@ -13,7 +13,7 @@ import {handle_reference_document, handle_reference_tree} from "./handlers/refer
 import {handle_ports} from "./handlers/ports.js";
 import {handle_login_events, handle_user_update, handle_users} from "./handlers/users.js";
 import { create_database_sync_proxy } from "./handlers/database_sync_proxy.js";
-import {create_mesh_peer_router, create_mesh_sync_router} from "./handlers/mesh_sync.js";
+import {create_mesh_levels_router, create_mesh_peer_router, create_mesh_sync_router} from "./handlers/mesh_sync.js";
 import {create_sync_authorizer} from "./handlers/sync_authorization.js";
 import {create_instrument_peer_router, create_instrument_transfer_router} from "./handlers/instrument_transfer.js";
 import {
@@ -43,6 +43,7 @@ app.listen(FRACTO_ADMIN_PORT, () => {
 });
 
 app.get('/', handle_main_status)
+app.use('/mesh-levels', require_administrator, create_mesh_levels_router())
 app.use((req, res, next) => req.path === '/' || req.path === '/ports'
    || is_lab_readonly_admin_bypass(req)
    ? next() : require_administrator(req, res, next))
