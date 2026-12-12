@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { launch_service_fixture } from "@fracto/sdk/testing/ServiceFixture.js";
 import { once } from "node:events";
 import express from "express";
+import { create_sync_authorizer } from "../handlers/sync_authorization.js";
 import {
   create_mesh_levels_router,
   create_mesh_peer_router,
@@ -22,12 +23,24 @@ async function pair(t) {
   const app = express(),
     peers = () => new Map([[server_url, { token: "x".repeat(32) }]]);
   const control = { busy: false, fail: null };
+  const origin = "http://localhost:3106";
+  const env = {
+    FRACTO_ADMIN_SYNC_LAB_BYPASS: "true",
+    FRACTO_AUTH_MODE: "none",
+    FRACTO_AUTH_REQUIRED: "false",
+    FRACTO_UI_ORIGIN: origin,
+  };
   app.use(express.json());
   app.use(
-    "/peer",
+    "/mesh-sync/peer",
     create_mesh_peer_router({ peers, local: async () => assert.fail() }),
   );
   app.use(
+    "/mesh-levels",
+    create_sync_authorizer({
+      env,
+      administrator: (_req, res) => res.sendStatus(401),
+    }),
     create_mesh_levels_router({
       peers,
       local: async (_, body) => fixture.request("apply", { id: "A", body }),
@@ -41,12 +54,13 @@ async function pair(t) {
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => server.close());
-  const post = async (path, body = {}) =>
+  const request = async (path, body, source) =>
     fetch("http://127.0.0.1:" + server.address().port + path, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...(source && { origin: source }) },
       body: JSON.stringify({ server_url, ...body }),
     });
+  const post = (path, body) => request("/mesh-levels" + path, body, origin);
   const save = async (local, remote, extra) =>
     post("/save", {
       local,
@@ -55,12 +69,32 @@ async function pair(t) {
       remote_revision: (await read("B")).revision,
       ...extra,
     });
-  return { read, post, save, control };
+  return { read, post, save, control, request, env, origin };
 }
+test("lab level access requires the configured UI origin and explicit sync access", async (t) => {
+  const { post, request, env, origin } = await pair(t);
+  assert.equal((await post("/status")).status, 200);
+  assert.equal((await post("/other")).status, 401);
+  assert.equal((await request("/mesh-sync/peer/levels", {}, origin)).status, 403);
+  for (const path of ["/status", "/save"]) {
+    for (const source of [undefined, "https://untrusted.example"]) {
+      assert.equal((await request("/mesh-levels" + path, {}, source)).status, 403);
+    }
+    for (const [key, value] of [
+      ["FRACTO_ADMIN_SYNC_LAB_BYPASS", "false"],
+      ["FRACTO_AUTH_MODE", "oidc"],
+      ["FRACTO_AUTH_REQUIRED", "true"],
+    ]) {
+      const original = env[key];
+      env[key] = value;
+      assert.equal((await post(path)).status, 401);
+      env[key] = original;
+    }
+  }
+});
 test("trusted pair assigns independent levels, persists and rejects stale or unsafe edits", async (t) => {
   const { read, post, save, control } = await pair(t);
   assert.equal((await read("A")).levels, null);
-  assert.equal((await post("/peer/levels")).status, 403);
   assert.equal(
     (await post("/status", { server_url: "https://untrusted" })).status,
     400,

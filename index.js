@@ -36,6 +36,7 @@ app.use('/instrument-transfer/peer', create_instrument_peer_router());
 app.use('/instrument-transfer', create_instrument_transfer_router());
 app.use(express.json());
 app.use('/mesh-sync', create_sync_authorizer(), create_mesh_sync_router());
+app.use('/mesh-levels', create_sync_authorizer(), create_mesh_levels_router());
 
 // Start the server and listen for incoming requests
 app.listen(FRACTO_ADMIN_PORT, () => {
@@ -43,7 +44,6 @@ app.listen(FRACTO_ADMIN_PORT, () => {
 });
 
 app.get('/', handle_main_status)
-app.use('/mesh-levels', require_administrator, create_mesh_levels_router())
 app.use((req, res, next) => req.path === '/' || req.path === '/ports'
    || is_lab_readonly_admin_bypass(req)
    ? next() : require_administrator(req, res, next))
