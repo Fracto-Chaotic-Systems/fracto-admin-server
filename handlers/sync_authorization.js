@@ -1,3 +1,4 @@
+import { cors_origin } from "@fracto/sdk/utils/Cors.js";
 import { require_administrator } from "@fracto/sdk/utils/AdminAuthorization.js";
 
 /** Separate, explicit write access for isolated labs. The read-only bypass is
@@ -60,7 +61,9 @@ export function create_sync_authorizer({
         /* Deny malformed referrers. */
       }
     }
-    if (origin !== expected)
+    const received = cors_origin(origin, { serialized: true });
+    const lan = cors_origin(env.FRACTO_LAB_SYNC_ORIGIN);
+    if (!received || (received !== cors_origin(expected) && received !== lan))
       return res.status(403).json({ error: "Untrusted request origin" });
     next();
   };

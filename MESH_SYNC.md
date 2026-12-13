@@ -376,3 +376,14 @@ Both sides must be idle, committed and mutually paired. Release clears only
 the local partner, keeps its list empty, and advances the revision. The peer
 transport cannot request release. Save a new division before resuming production.
 The other host retains its previous grant and partner reference.
+
+### Login-free lab origins
+
+The scoped lab sync authorizer accepts the primary FRACTO_UI_ORIGIN and
+one optional FRACTO_LAB_SYNC_ORIGIN, each matched by scheme, host and port.
+Only GET requests may fall back to a same-origin Referer when Origin is absent.
+This requires FRACTO_ADMIN_SYNC_LAB_BYPASS=true, FRACTO_AUTH_MODE=none and
+authentication disabled. The additional address grants no browser worker,
+peer transport or administrator session privileges. Use the installation's
+private proxy address. An untrusted origin returns HTTP 403 independently
+of the administrator session and peer token checks.
