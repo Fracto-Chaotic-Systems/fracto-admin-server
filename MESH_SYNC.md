@@ -212,3 +212,157 @@ lost transfer acknowledgement, block active mesh generation, reject changed
 previews, mismatched source identities, checksum failures and symlink escapes,
 and release abandoned reservations. No application meshes or tiles are copied
 by these tests.
+
+## Incremental replication (opt-in)
+
+The manual two-way merge above remains available for existing collections,
+initial population and conflict review. Automatic checks cover new local
+publications eligible for that peer and its retained delivery records. Older
+files with neither record still need manual sync.
+
+Open Server Awareness, select a remote server and find **Automatic Mesh Sharing**
+below the level assignments. Enable sharing, choose a direction and save local
+settings. Repeat on the other server. For a two-way merge of new files choose
+Send and receive on each side. For one-way delivery choose Send only on the
+source and Receive only on the destination. Each server owns its permissions.
+Disabling sending preserves pending work. Transfers in progress may finish.
+Imports are not relayed, so configure each desired pair directly.
+
+Both services use the trusted keys and credentials in `FRACTO_DATABASE_SYNC_PEERS`
+and the existing internal service token. `FRACTO_MESH_REPLICATION_PEERS`
+remains an optional JSON array of trusted keys for initial bidirectional
+enablement. It defaults to empty. Each saved peer setting takes precedence
+across restarts. Removing a peer from the trust map stops all transfers with
+that peer. Environment changes require recreating the affected services.
+Changes saved in Server Awareness apply without restarting services.
+
+Use unique pair tokens where possible. When several endpoints share a lab
+token, the receiving admin verifies an opaque per-destination process ID by
+sending a fresh nonce to configured endpoints with the matching credential
+at POST `/mesh-sync/peer/replication/identify`. The matching endpoint proves
+it knows the ID. The verified mapping is cached in memory. The caller cannot
+select a local settings key or supply a callback address. Both servers must
+be reachable in this shared-credential setup.
+
+POST `/mesh-sharing/status`, `/mesh-sharing/peer` and `/mesh-sharing/save`
+use the administrator or origin-checked lab sync authorizer. Supply server_url
+with the trusted key. Save also takes the local settings object and its current
+revision. Stale revisions return 409. The peer endpoint only reads the remote
+server's reciprocal settings and statistics. It cannot change them.
+The monitor refreshes every ten seconds. Each column is reported by its
+sender. Retry counts include busy deferrals, and conflicts require manual
+review. The rate uses acknowledged compressed bytes over the last minute.
+
+The adaptive sender in `handlers/mesh_replication.js` checks scheduling
+deadlines every 50 ms. It polls idle queues every two seconds. A fully
+acknowledged batch of stored or duplicate files qualifies for another claim
+on the next tick. For transfers over 500 ms it waits the excess duration,
+capped at two seconds. Empty polls after activity back off from 250 ms up to
+two seconds. Conflicts, retry outcomes and incomplete lease acknowledgements
+restore the two-second interval. Transport errors use the peer retry delay.
+
+Set `FRACTO_MESH_ACTIVE_PEERS` to 1 or 2 (default 2) on the admin server
+to limit simultaneous destinations. The scheduler rotates through eligible peers
+with one active batch per peer and at most two active peers. Each batch
+uses one or two concurrent file requests. The default retry delay is 60
+seconds. Repeated attempts for a tile back off up to 16 times that delay or
+one hour, whichever is sooner. The offer, receive, check, status and identify routes under
+`/mesh-sync/peer/replication` require the existing peer credential before
+parsing JSON. Only the local admin can claim, read and acknowledge its queue.
+
+### Periodic checks and recovery
+
+The first check is due one minute after an enabled sender begins polling.
+Each pass checks up to 64 records per request, at least ten seconds apart.
+Another pass is due 15 minutes after completion. POST check uses the same
+peer authorization and receiver permissions as offer. Its 16 KiB JSON body
+contains identity and records. Ordered results use the same code, sha256 and
+status fields as offer. No geometry is sent during the check.
+
+A missing copy goes back into the delivery queue. A matching copy clears a
+resolved conflict without adding to transfer totals. A mismatch remains a
+conflict for manual review. Offline or older peers cause a failed check.
+The sender retries the page without stopping normal deliveries, persists
+its position across restarts and never reserves the full inventory.
+
+### Incremental transfer contract
+
+The incremental contract uses protocol 3 mesh identities and validated-peer-v1
+receipts. An offer carries identity and up to eight ready records. The response
+contains ordered results with code, sha256 and status (missing, duplicate,
+conflict or retry). Only missing files are sent, with identity and a files
+array containing record, base64 data and validation. Successful writes return
+stored instead of missing. Duplicate includes a retry after a lost response.
+The sender checks every returned code and checksum. Conflicts stay on disk
+for manual review. A mismatched generation or profile stops the batch.
+
+Offer bodies are limited to 16 KiB and file requests to 24 MiB of JSON
+containing at most 16 MiB of compressed data. Requests time out after 30
+seconds. Responses use HTTP 403 for denied peers, 400 for malformed input,
+409 for incompatible identity or stale data, 413 for size limits, 422 for
+invalid payloads and 5xx for service errors. A busy tile can also return
+retry within a successful batch. No manual synchronization session is acquired.
+
+## Two-server rollout gate
+
+Run `node servers/fracto-admin-server/test/mesh_replication_canary.mjs` from
+the workspace root with Node 22.19 or compatible and local dependencies.
+Allow 1 GiB free temporary space. The test creates two loopback peer routers
+and two disposable SQLite tiles services using different storage layouts.
+It uses a random internal token and pair token. It does not accept live URLs.
+
+The one-way pilot uses batch 1 and parallelism 1. It drops an acknowledgement
+after storage, pauses sharing, resumes the queued delivery and checks for a
+duplicate. It then removes a replica and advances the audit deadline to test
+repair. After warmup the timed comparison generates 64 meshes per side
+at levels 12 and 13 with sharing off, then both ways at batch 8 and parallelism 2.
+Four Node workers per side use the browser SDK over the work API with synthetic
+256 by 256 sources. Latencies cover claim through validated upload. Drain time
+starts after both production jobs finish. The test compares file hashes with
+inventory hashes and peer copies, checks byte totals and outboxes for echoes,
+then disables sharing and checks a further publication after a scheduler tick.
+
+### Live pilot procedure
+
+1. Select one approved pair in Server Awareness. Verify both versions, peer
+   authorization, compatible source generation and profile, separate level
+   assignments, free space and idle queues. Record existing settings and
+   baseline production speed with sharing off. Keep every other peer disabled.
+2. Enable receive on B before send on A. Start with one new mesh, batch 1,
+   parallelism 1. Confirm one receipt and no return delivery. Pause production
+   if any identity issue, conflict, unexpected retry or storage error appears.
+3. Only after that check, enable both directions for one bounded batch per
+   level. Check both queues drain and bytes and receipts agree. Measure with
+   real browsers and LAN traffic before increasing load. Keep production
+   below measured delivery capacity or pause between batches until drained.
+4. Stop expansion if backlog grows across batches. Pause producers and drain
+   healthy queues before disabling both sides. For integrity errors disable
+   immediately, retain queued work and investigate before resuming. Disabling
+   does not remove received files or backfill work created while disabled.
+
+### Isolated measurements on 2026-12-13
+
+| Run | Aggregate meshes/s off → on | p95 ms off → on | Delivered by job end A/B | Drain seconds |
+| --- | --- | --- | --- | --- |
+| With concurrent dependency audit | 33.41 → 28.20 | 323 → 346 | 8/8 | 12.25 |
+| Repeat without audit | 31.21 → 17.32 | 328 → 657 | 24/16 | 11.01 |
+
+Both runs verified all 128 transfers (128,564,199 compressed bytes per run).
+The original Phase 5 scheduler could offer at most eight files per peer per tick,
+or four per second per direction before audits and retries. Both bursts
+exceeded this rate. These single-host measurements include CPU contention
+and exclude LAN and browser rendering costs. Timing varied considerably.
+Recovery and rollback passed. Hold sustained live rollout until the target
+pair demonstrates stable queues at the intended production rate.
+
+### Adaptive sender measurements on 2026-12-13
+
+| Run | Aggregate meshes/s off → on | p95 ms off → on | Delivered by job end A/B | Drain seconds |
+| --- | --- | --- | --- | --- |
+| First | 33.54 → 27.94 | 320 → 396 | 28/25 | 2.92 |
+| Repeat | 33.61 → 20.92 | 325 → 596 | 30/25 | 2.90 |
+
+Both isolated runs verified all 128 files and passed recovery and rollback.
+Drain time fell by about 74–76% versus Phase 5. Generation still outpaced
+delivery. Retain the bounded pilot procedure and measure sustained load
+on the actual pair before increasing production.

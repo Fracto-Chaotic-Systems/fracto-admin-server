@@ -13,7 +13,8 @@ import {handle_reference_document, handle_reference_tree} from "./handlers/refer
 import {handle_ports} from "./handlers/ports.js";
 import {handle_login_events, handle_user_update, handle_users} from "./handlers/users.js";
 import { create_database_sync_proxy } from "./handlers/database_sync_proxy.js";
-import {create_mesh_levels_router, create_mesh_peer_router, create_mesh_sync_router} from "./handlers/mesh_sync.js";
+import {create_mesh_sharing_router, create_mesh_levels_router, create_mesh_peer_router, create_mesh_sync_router} from "./handlers/mesh_sync.js";
+import {start_replication} from "./handlers/mesh_replication.js";
 import {create_sync_authorizer} from "./handlers/sync_authorization.js";
 import {create_instrument_peer_router, create_instrument_transfer_router} from "./handlers/instrument_transfer.js";
 import {
@@ -32,10 +33,12 @@ app.use('/database-sync/peer', create_database_sync_proxy(true));
 app.use('/database-sync', create_sync_authorizer(), create_database_sync_proxy());
 app.use('/table-transfer', create_sync_authorizer(), create_database_sync_proxy(false, '/internal/table-transfer'));
 app.use('/mesh-sync/peer', create_mesh_peer_router());
+start_replication();
 app.use('/instrument-transfer/peer', create_instrument_peer_router());
 app.use('/instrument-transfer', create_instrument_transfer_router());
 app.use(express.json());
 app.use('/mesh-sync', create_sync_authorizer(), create_mesh_sync_router());
+app.use('/mesh-sharing', create_sync_authorizer(), create_mesh_sharing_router());
 app.use('/mesh-levels', create_sync_authorizer(), create_mesh_levels_router());
 
 // Start the server and listen for incoming requests

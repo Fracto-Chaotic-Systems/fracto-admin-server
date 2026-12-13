@@ -52,3 +52,7 @@ totals. Older/unnegotiated peers retain the preserve/block behavior.
 Shared repository paths are owned by `../repositories.js`. Keep request and
 response validation within each handler and follow the root personal-information
 policy for every API, including errors and logs.
+
+The adaptive sender in `mesh_replication.js` rotates eligible peers, limits
+concurrency and uses local acknowledgement counts to pace delivery.
+See [mesh sharing](../MESH_SYNC.md#incremental-replication-opt-in) for tuning.

@@ -3,6 +3,7 @@ import express from "express";
 import { randomUUID, createHash } from "node:crypto";
 import {
   configured_peers,
+  replication_candidates,
   normalize_peer,
   require_sync_peer,
 } from "@fracto/sdk/utils/SyncPeers.js";
@@ -42,10 +43,27 @@ export const local_mesh_request = (path, body = {}, on_progress) => {
     ? acquire_mesh_session(send, on_progress)
     : send(path, body);
 };
+// Some labs use one sync credential for multiple endpoints. Confirm an
+// opaque per-destination process ID back at a configured endpoint before
+// using its settings. Never accept a caller-supplied address or peer key.
+const replicaIds = new Map();
+function replicaId(peer) {
+  if (!replicaIds.has(peer.endpoint))
+    replicaIds.set(peer.endpoint, randomUUID());
+  return replicaIds.get(peer.endpoint);
+}
+const proof = (id, nonce) =>
+  createHash("sha256")
+    .update(id + "." + nonce)
+    .digest("hex");
 export const peer_mesh_request = (peer, path, body = {}, on_progress) => {
   const send = (action, payload = {}) =>
     request(`${peer.endpoint}/mesh-sync/peer${action}`, payload, {
       "x-fracto-sync-token": peer.token,
+      ...(action.startsWith("/replication/") &&
+      action !== "/replication/identify"
+        ? { "x-fracto-replica-id": replicaId(peer) }
+        : {}),
     });
   return path === "/sessions"
     ? acquire_mesh_session(send, on_progress)
@@ -55,9 +73,72 @@ export const peer_mesh_request = (peer, path, body = {}, on_progress) => {
 export function create_mesh_peer_router({
   local = local_mesh_request,
   peers = () => configured_peers(),
+  replicationPeers = replication_candidates(),
 } = {}) {
   const router = express.Router(),
     sessions = new Map();
+  const confirmed = new Map();
+  const authorizeReplica = require_sync_peer(() => replicationPeers);
+  router.post(
+    "/replication/identify",
+    authorizeReplica,
+    express.json({ limit: "1kb" }),
+    safe(async (req, res) => {
+      const nonce = req.body?.nonce;
+      if (typeof nonce !== "string" || !/^[a-f0-9-]{36}$/.test(nonce))
+        throw fail("invalid_mesh_request", 400);
+      res.json({
+        proofs: req.sync_peer_keys.map((key) =>
+          proof(replicaId(replicationPeers.get(key)), nonce),
+        ),
+      });
+    }),
+  );
+  async function sourceKey(req) {
+    const keys = req.sync_peer_keys;
+    if (keys.length === 1) return keys[0];
+    const id = req.get("x-fracto-replica-id");
+    if (!id || !/^[a-f0-9-]{36}$/.test(id))
+      throw fail("sync_peer_unauthorized", 403);
+    for (const key of keys) if (confirmed.get(key) === id) return key;
+    const nonce = randomUUID();
+    // A fresh challenge prevents a different peer with the same lab
+    // credential from simply claiming the first configured address.
+    try {
+      const key = await Promise.any(
+        keys.map(async (key) => {
+          const answer = await peer_mesh_request(
+            replicationPeers.get(key),
+            "/replication/identify",
+            { nonce },
+          );
+          if (
+            !Array.isArray(answer.proofs) ||
+            !answer.proofs.includes(proof(id, nonce))
+          )
+            throw fail("sync_peer_unauthorized", 403);
+          return key;
+        }),
+      );
+      confirmed.set(key, id);
+      return key;
+    } catch {
+      throw fail("sync_peer_unauthorized", 403);
+    }
+  }
+  for (const action of ["offer", "receive", "status", "check"]) {
+    const path = "/replication/" + action;
+    router.post(
+      path,
+      authorizeReplica,
+      express.json({ limit: action === "receive" ? LIMIT : "16kb" }),
+      safe(async (req, res) =>
+        res.json(
+          await local(path, { ...req.body, peer: await sourceKey(req) }),
+        ),
+      ),
+    );
+  }
   router.use(require_sync_peer(peers), express.json({ limit: LIMIT }));
   router.post(
     "/levels",
@@ -518,6 +599,50 @@ export function create_mesh_sync_router({
     "/jobs/:id/cancel",
     safe(async (req, res) => res.status(202).json(jobs.cancel(req.params.id))),
   );
+  return router;
+}
+
+// Browser saves change this installation only. A peer may read its own
+// statistics over the pair-authenticated route, never write configuration.
+export function create_mesh_sharing_router({
+  peers = replication_candidates,
+  local = local_mesh_request,
+  remote = peer_mesh_request,
+} = {}) {
+  const router = express.Router();
+  for (const action of ["status", "save", "peer"]) {
+    router.post(
+      "/" + action,
+      safe(async (req, res) => {
+        const body = req.body ?? {};
+        let peer;
+        try {
+          if (typeof body.server_url !== "string") throw Error();
+          peer = normalize_peer(body.server_url);
+        } catch {
+          throw fail("invalid_mesh_request", 400);
+        }
+        const destination = peers().get(peer);
+        if (!destination) throw fail("sync_peer_not_configured", 400);
+        const result =
+          action === "peer"
+            ? await remote(destination, "/replication/status", {})
+            : await local("/replication/" + action, {
+                peer,
+                ...(action === "save" ? { settings: body.settings } : {}),
+              });
+        if (
+          typeof result?.settings?.enabled !== "boolean" ||
+          !result?.stats ||
+          typeof result.stats !== "object"
+        )
+          throw fail("mesh_invalid_response", 502);
+        res
+          .set("Cache-Control", "no-store")
+          .json({ settings: result.settings, stats: result.stats });
+      }),
+    );
+  }
   return router;
 }
 

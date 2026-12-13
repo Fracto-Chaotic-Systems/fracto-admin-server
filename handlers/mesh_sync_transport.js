@@ -1,5 +1,7 @@
 const fail = (code, status) => Object.assign(Error(code), { code, status });
 const peer_errors = new Set([
+  "mesh_settings_changed",
+  "mesh_receiving_disabled",
   "invalid_mesh_code",
   "invalid_mesh_file",
   "invalid_mesh_request",
@@ -50,7 +52,8 @@ export async function mesh_request(
   } = {},
 ) {
   const pathname = new URL(url).pathname,
-    paged = pathname.includes("/paged-sessions");
+    paged = pathname.includes("/paged-sessions"),
+    replication = pathname.includes("/replication/");
   const repeatable =
     /\/(identity|status|page|heartbeat|reset|close|batch-read|batch-write)$/.test(
       pathname,
@@ -70,7 +73,13 @@ export async function mesh_request(
         headers: { "content-type": "application/json", ...headers },
         body: payload,
         redirect: "error",
-        signal: AbortSignal.timeout(paged && !file ? 30000 : 240000),
+        signal: AbortSignal.timeout(
+          pathname.endsWith("/replication/identify")
+            ? 4000
+            : replication || (paged && !file)
+              ? 30000
+              : 240000,
+        ),
       });
       let size = 0;
       const chunks = [];
@@ -78,8 +87,10 @@ export async function mesh_request(
         size += chunk.length;
         if (
           size >
-          (paged
-            ? pathname.includes("/read/") || pathname.endsWith("/batch-read")
+          (paged || replication
+            ? pathname.includes("/read/") ||
+              pathname.endsWith("/batch-read") ||
+              (replication && pathname.endsWith("/read"))
               ? limit
               : 2 * 1024 * 1024
             : 64 * 1024 * 1024)

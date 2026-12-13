@@ -35,3 +35,11 @@ Tests import only their owner’s implementation and the `@fracto/sdk` npm expor
 Cross-service integration launches isolated owner fixture executables and uses
 HTTP contracts; it never imports another service. See the SDK testing README
 for fixture authentication, lifecycle and bounded control requests.
+
+Run `node servers/fracto-admin-server/test/mesh_replication_canary.mjs`
+from the workspace root for the isolated two-server replication benchmark.
+See [the rollout gate](../MESH_SYNC.md#two-server-rollout-gate) for scope and interpretation.
+
+The replication tests use simulated scheduler ticks to verify peer rotation,
+idle backoff, slow transfers, failed acknowledgements and retry deadlines.
+The canary runs the actual scheduler and reports drain time after production.

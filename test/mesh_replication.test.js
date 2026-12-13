@@ -1,0 +1,441 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import express from "express";
+import { create_sync_authorizer } from "../handlers/sync_authorization.js";
+import { once } from "node:events";
+import fs from "node:fs/promises";
+import path from "node:path";
+import os from "node:os";
+import { launch_service_fixture } from "@fracto/sdk/testing/ServiceFixture.js";
+import { internal_service_headers } from "@fracto/sdk/utils/ServiceAuthorization.js";
+import { replication_peers } from "@fracto/sdk/utils/SyncPeers.js";
+import {
+  create_mesh_peer_router,
+  create_mesh_sharing_router,
+  peer_mesh_request,
+} from "../handlers/mesh_sync.js";
+import { mesh_request } from "../handlers/mesh_sync_transport.js";
+import {
+  replicate_batch,
+  start_replication,
+} from "../handlers/mesh_replication.js";
+
+test("the background sender limits concurrency and rotates to waiting peers", async (t) => {
+  let tick;
+  t.mock.method(globalThis, "setInterval", (callback, ms) => {
+    assert.equal(ms, 50);
+    tick = callback;
+    return { unref() {} };
+  });
+  assert.equal(start_replication(new Map()), undefined);
+  assert.equal(tick, undefined);
+  const calls = [],
+    pending = new Map();
+  start_replication(
+    new Map([
+      ["a", {}],
+      ["b", {}],
+      ["c", {}],
+    ]),
+    (peer) =>
+      new Promise((resolve) => {
+        calls.push(peer);
+        pending.set(peer, resolve);
+      }),
+    2,
+  );
+  tick();
+  tick();
+  assert.deepEqual(calls, ["a", "b"]);
+  pending.get("a")();
+  await new Promise((resolve) => setImmediate(resolve));
+  tick();
+  assert.deepEqual(calls, ["a", "b", "c"]);
+  pending.get("b")();
+  pending.get("c")();
+});
+test("adaptive sender drains, cools idle queues and backs off under pressure", async (t) => {
+  let tick,
+    now = 0;
+  t.mock.method(globalThis, "setInterval", (fn) => {
+    tick = fn;
+    return { unref() {} };
+  });
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(console, "warn", () => {});
+  const peers = new Map([["a", {}]]);
+  assert.throws(
+    () => start_replication(peers, async () => 0, 3),
+    /ACTIVE_PEERS/,
+  );
+  const calls = [];
+  start_replication(
+    peers,
+    async () => {
+      calls.push(now);
+      switch (calls.length) {
+        case 1:
+          return 8;
+        case 2:
+          return 0;
+        case 3:
+          return 0;
+        case 4:
+          now += 900;
+          return 4;
+        case 5:
+          return null;
+        case 6:
+          throw Object.assign(Error("offline"), { retry: 5 });
+        default:
+          return 0;
+      }
+    },
+    1,
+  );
+  for (const time of [
+    0, 50, 299, 300, 799, 800, 2099, 2100, 4099, 4100, 9099, 9100, 11099, 11100,
+  ]) {
+    now = time;
+    tick();
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.deepEqual(calls, [0, 50, 300, 800, 2100, 4100, 9100, 11100]);
+});
+
+test("a single sender slot rotates even with a continuous backlog", async (t) => {
+  let tick;
+  t.mock.method(globalThis, "setInterval", (fn) => {
+    tick = fn;
+    return { unref() {} };
+  });
+  const calls = [];
+  start_replication(
+    new Map([
+      ["a", {}],
+      ["b", {}],
+    ]),
+    async (peer) => {
+      calls.push(peer);
+      return 8;
+    },
+    1,
+  );
+  for (let i = 0; i < 4; i++) {
+    tick();
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.deepEqual(calls, ["a", "b", "a", "b"]);
+});
+
+test("a stale lease never accelerates the sender", async () => {
+  const record = { short_code: "01", sha256: "a".repeat(64) };
+  const local = async (route) =>
+    route === "/replication/claim"
+      ? { records: [record], lease: "expired" }
+      : { count: 0 };
+  const remote = async () => ({
+    results: [{ code: "01", sha256: record.sha256, status: "duplicate" }],
+  });
+  assert.equal(await replicate_batch("B", {}, local, remote), null);
+});
+test("automatic sharing is opt-in and only selects configured peers", () => {
+  const env = {
+    FRACTO_DATABASE_SYNC_PEERS: JSON.stringify({
+      "https://lab/": { endpoint: "https://admin", token: "t".repeat(32) },
+    }),
+  };
+  assert.equal(replication_peers(env).size, 0);
+  env.FRACTO_MESH_REPLICATION_PEERS = '["https://lab"]';
+  assert.deepEqual([...replication_peers(env).keys()], ["https://lab"]);
+  env.FRACTO_MESH_REPLICATION_PEERS = '["https://foreign"]';
+  assert.equal(replication_peers(env).size, 0);
+});
+test("active labs exchange new meshes through private tiles HTTP and authenticated peer HTTP without echoes", async (t) => {
+  const directory = await fs.mkdtemp(
+    path.join(os.tmpdir(), "mesh-replication-"),
+  );
+  const old = process.env.FRACTO_INTERNAL_SERVICE_TOKEN;
+  process.env.FRACTO_INTERNAL_SERVICE_TOKEN = "replication-private-token";
+  const servers = [],
+    fixtures = [];
+  t.after(async () => {
+    for (const s of servers) {
+      s.closeAllConnections();
+      s.close();
+    }
+    for (const f of fixtures) await f.close();
+    await fs.rm(directory, { recursive: true, force: true });
+    if (old === undefined) delete process.env.FRACTO_INTERNAL_SERVICE_TOKEN;
+    else process.env.FRACTO_INTERNAL_SERVICE_TOKEN = old;
+  });
+  const make = async (name, peer, layout) => {
+    const root = path.join(directory, name);
+    await fs.mkdir(root);
+    const f = await launch_service_fixture(
+      new URL(
+        "../../fracto-tiles-server/test/mesh_fixture.mjs",
+        import.meta.url,
+      ),
+      {
+        root,
+        layout,
+        identity: { source_generation: "replication-v1" },
+        paged: true,
+        replica: peer,
+      },
+    );
+    fixtures.push(f);
+    const local = (route, body) =>
+      mesh_request(
+        f.base + "/internal/mesh-sync" + route,
+        body,
+        internal_service_headers(),
+      );
+    const app = express(),
+      token = "x".repeat(32);
+    app.use(
+      "/mesh-sync/peer",
+      create_mesh_peer_router({
+        local,
+        peers: () => new Map(),
+        replicationPeers: new Map([[peer, { token }]]),
+      }),
+    );
+    const server = app.listen(0, "127.0.0.1");
+    servers.push(server);
+    await once(server, "listening");
+    return {
+      f,
+      local,
+      destination: {
+        token,
+        endpoint: "http://127.0.0.1:" + server.address().port,
+      },
+    };
+  };
+  const a = await make("A", "B", "shortcode"),
+    b = await make("B", "A", "level");
+  assert.equal((await a.f.request("generate", { code: "01" })).created, 1);
+  assert.equal((await b.f.request("generate", { code: "112" })).created, 1);
+  await assert.rejects(
+    peer_mesh_request(
+      { ...b.destination, token: "wrong" },
+      "/replication/offer",
+    ),
+    (e) => e.status === 403,
+  );
+  await assert.rejects(
+    peer_mesh_request(b.destination, "/replication/claim"),
+    (e) => e.status === 403 || e.status === 404,
+  );
+  assert.equal(await replicate_batch("B", b.destination, a.local), 1);
+  assert.equal(await replicate_batch("A", a.destination, b.local), 1);
+  for (const [node, code] of [
+    [a, "112"],
+    [b, "01"],
+  ]) {
+    const s = await node.f.request("replica", { code });
+    assert.equal(s.active, true);
+    assert.ok(s.validated);
+    assert.equal(s.record.status, "ready");
+    assert.equal(s.queue.length, 1);
+    assert.equal(s.queue[0].state, "delivered");
+  }
+  assert.equal(await replicate_batch("B", b.destination, a.local), 0);
+  // Lose the destination file while its inventory and the sender's
+  // successful receipt still exist. Both production jobs remain active.
+  await b.f.request("loseReplica", { code: "01" });
+  await a.f.request("expireCheck");
+  assert.equal(await replicate_batch("B", b.destination, a.local), 0);
+  const audit = await a.local("/replication/status", { peer: "B" });
+  assert.equal(audit.stats.repairs, 1);
+  assert.equal(audit.stats.pending, 1);
+  assert.equal(await replicate_batch("B", b.destination, a.local), 1);
+  const restored = await b.f.request("replica", { code: "01" });
+  assert.equal(restored.validated, true);
+  assert.equal(restored.active, true);
+  assert.equal(restored.queue.length, 1);
+  const status = await peer_mesh_request(b.destination, "/replication/status", {
+    peer: "forged",
+  });
+  assert.equal(status.stats.stored, 1);
+  assert.ok(status.stats.bytes > 0);
+  await assert.rejects(
+    peer_mesh_request(b.destination, "/replication/save", {
+      peer: "A",
+      settings: status.settings,
+    }),
+    (e) => [403, 404].includes(e.status),
+  );
+  const settings = { ...status.settings, enabled: false };
+  const saved = await b.local("/replication/save", { peer: "A", settings });
+  assert.equal(saved.settings.enabled, false);
+  await assert.rejects(
+    peer_mesh_request(b.destination, "/replication/offer", {}),
+    (e) => e.status === 403,
+  );
+  await assert.rejects(
+    b.local("/replication/save", { peer: "A", settings }),
+    (e) => e.status === 409,
+  );
+});
+
+test("an offline peer or invalid reply leaves every unacknowledged tile retryable", async () => {
+  const records = ["01", "02"].map((short_code) => ({
+    short_code,
+    sha256: short_code.repeat(32),
+  }));
+  const finishes = [];
+  const local = async (route, body) => {
+    if (route === "/replication/claim")
+      return { records, lease: "lease", identity: {} };
+    if (route === "/replication/read")
+      return { files: [{ record: records[1] }] };
+    finishes.push(body.results.map((r) => r.status));
+    return { count: body.results.length };
+  };
+  await assert.rejects(
+    replicate_batch("B", {}, local, async () => {
+      throw Error("offline");
+    }),
+    /offline/,
+  );
+  await assert.rejects(
+    replicate_batch("B", {}, local, async () => ({ results: [] })),
+    /invalid_mesh_response/,
+  );
+  const remote = async (dest, path, body) => ({
+    results: (body.records ?? body.files.map((f) => f.record)).map((r) => ({
+      code: r.short_code,
+      sha256: r.sha256,
+      status: body.files ? "stored" : "missing",
+    })),
+  });
+  assert.equal(await replicate_batch("B", {}, local, remote), null);
+  assert.deepEqual(finishes, [
+    ["retry", "retry"],
+    ["retry", "retry"],
+    ["retry", "stored"],
+  ]);
+});
+
+test("sharing controls require lab origin or admin, select a trusted peer and never send settings to the peer", async (t) => {
+  const origin = "http://localhost:3106",
+    server_url = "https://lab-b";
+  const env = {
+    FRACTO_UI_ORIGIN: origin,
+    FRACTO_ADMIN_SYNC_LAB_BYPASS: "true",
+    FRACTO_AUTH_MODE: "none",
+    FRACTO_AUTH_REQUIRED: "false",
+  };
+  const app = express(),
+    calls = [];
+  const state = { settings: { enabled: false }, stats: { pending: 0 } };
+  app.use(express.json());
+  app.use(
+    "/mesh-sharing",
+    create_sync_authorizer({
+      env,
+      administrator: (_req, res) => res.sendStatus(401),
+    }),
+    create_mesh_sharing_router({
+      peers: () => new Map([[server_url, { token: "secret" }]]),
+      local: async (path, body) => {
+        calls.push({ path, body });
+        return state;
+      },
+      remote: async (peer, path, body) => {
+        calls.push({ path, body });
+        return state;
+      },
+    }),
+  );
+  const s = app.listen(0, "127.0.0.1");
+  await once(s, "listening");
+  t.after(() => s.close());
+  const request = (action, from = origin, url = server_url) =>
+    fetch("http://127.0.0.1:" + s.address().port + "/mesh-sharing/" + action, {
+      method: "POST",
+      headers: { origin: from, "content-type": "application/json" },
+      body: JSON.stringify({
+        server_url: url,
+        settings: state.settings,
+        peer: "forged",
+      }),
+    });
+  assert.equal((await request("save", "https://other")).status, 403);
+  env.FRACTO_ADMIN_SYNC_LAB_BYPASS = "false";
+  assert.equal((await request("status")).status, 401);
+  env.FRACTO_ADMIN_SYNC_LAB_BYPASS = "true";
+  assert.equal(
+    (await request("status", origin, "https://unknown")).status,
+    400,
+  );
+  assert.equal((await request("save")).status, 200);
+  assert.equal((await request("peer")).status, 200);
+  assert.deepEqual(calls, [
+    {
+      path: "/replication/save",
+      body: { peer: server_url, settings: state.settings },
+    },
+    { path: "/replication/status", body: {} },
+  ]);
+});
+
+test("shared lab token binds requests to the verified endpoint instead of the first peer", async (t) => {
+  const token = "lab".repeat(16);
+  const listen = async (app) => {
+    const server = app.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    return { endpoint: "http://127.0.0.1:" + server.address().port, token };
+  };
+  const wrong = express(),
+    sender = express(),
+    receiver = express();
+  const destination = await listen(receiver);
+  const other = await listen(wrong);
+  const source = await listen(sender);
+  wrong.use(
+    "/mesh-sync/peer",
+    create_mesh_peer_router({ replicationPeers: new Map([["other", source]]) }),
+  );
+  sender.use(
+    "/mesh-sync/peer",
+    create_mesh_peer_router({
+      replicationPeers: new Map([["receiver", destination]]),
+    }),
+  );
+  const calls = [];
+  receiver.use(
+    "/mesh-sync/peer",
+    create_mesh_peer_router({
+      replicationPeers: new Map([
+        ["wrong", other],
+        ["sender", source],
+      ]),
+      local: async (path, body) => {
+        calls.push(body.peer);
+        return { ok: true };
+      },
+    }),
+  );
+  for (const action of ["status", "offer", "receive"]) {
+    await peer_mesh_request(destination, "/replication/" + action, {
+      peer: "wrong",
+    });
+  }
+  assert.deepEqual(calls, ["sender", "sender", "sender"]);
+  const response = await fetch(
+    destination.endpoint + "/mesh-sync/peer/replication/status",
+    {
+      method: "POST",
+      headers: {
+        "x-fracto-sync-token": token,
+        "x-fracto-replica-id": "a".repeat(36),
+      },
+    },
+  );
+  assert.equal(response.status, 403);
+});
