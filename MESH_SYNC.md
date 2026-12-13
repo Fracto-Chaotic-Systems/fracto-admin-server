@@ -366,3 +366,13 @@ Both isolated runs verified all 128 files and passed recovery and rollback.
 Drain time fell by about 74–76% versus Phase 5. Generation still outpaced
 delivery. Retain the bounded pilot procedure and measure sustained load
 on the actual pair before increasing production.
+
+### Releasing a paused level assignment
+
+POST `/mesh-levels/release` on the host that is moving. Use the existing
+admin or lab sync authorization, the old server_url and current local_revision
+and remote_revision. First save an empty local level list with the old partner.
+Both sides must be idle, committed and mutually paired. Release clears only
+the local partner, keeps its list empty, and advances the revision. The peer
+transport cannot request release. Save a new division before resuming production.
+The other host retains its previous grant and partner reference.

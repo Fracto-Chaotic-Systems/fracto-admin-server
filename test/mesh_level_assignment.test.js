@@ -76,7 +76,7 @@ test("lab level access requires the configured UI origin and explicit sync acces
   assert.equal((await post("/status")).status, 200);
   assert.equal((await post("/other")).status, 401);
   assert.equal((await request("/mesh-sync/peer/levels", {}, origin)).status, 403);
-  for (const path of ["/status", "/save"]) {
+  for (const path of ["/status", "/save", "/release"]) {
     for (const source of [undefined, "https://untrusted.example"]) {
       assert.equal((await request("/mesh-levels" + path, {}, source)).status, 403);
     }
@@ -112,6 +112,26 @@ test("trusted pair assigns independent levels, persists and rejects stale or uns
   assert.equal((await save([14, 12], [])).status, 200);
   assert.deepEqual((await read("A")).levels, [12, 14]);
   assert.deepEqual((await read("B")).levels, []);
+});
+test("local release requires a paused idle pair and current revisions and stays paused", async (t) => {
+  const { post, save, control, read } = await pair(t);
+  const release = async () => post("/release", {
+    local_revision:(await read("A")).revision,
+    remote_revision:(await read("B")).revision,
+  });
+  await save([12],[11]);
+  assert.equal((await release()).status,409);
+  await save([],[11]);
+  assert.equal((await post("/release",{})).status,409);
+  control.busy=true;
+  assert.equal((await release()).status,409);
+  control.busy=false;
+  const result=await release();
+  assert.equal(result.status,200);
+  assert.equal((await result.json()).partner,null);
+  assert.deepEqual((await read("A")).levels,[]);
+  assert.deepEqual((await read("B")).levels,[11]);
+  assert.equal((await release()).status,409);
 });
 test("interrupted handoff keeps old and new ownership disjoint until retry", async (t) => {
   const { read, save, control } = await pair(t);

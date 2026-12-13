@@ -142,7 +142,10 @@ export function create_mesh_peer_router({
   router.use(require_sync_peer(peers), express.json({ limit: LIMIT }));
   router.post(
     "/levels",
-    safe(async (req, res) => res.json(await local("/levels", req.body))),
+    safe(async (req, res) => {
+      if (req.body?.action === "release") throw fail("invalid_mesh_request", 403);
+      res.json(await local("/levels", req.body));
+    }),
   );
   router.post(
     "/identity",
@@ -678,13 +681,23 @@ export function create_mesh_levels_router({
       )
         throw fail("mesh_partner_mismatch");
       if (!save) return res.json({ local: states[0], remote: states[1] });
-      const lists = check_division(body.local, body.remote);
+      const release = save === "release";
+      const lists = release ? null : check_division(body.local, body.remote);
       if (states.some((s) => s.busy)) throw fail("mesh_jobs_active");
       if (
         states[0].revision !== body.local_revision ||
         states[1].revision !== body.remote_revision
       )
         throw fail("mesh_assignment_changed");
+      if (release) {
+        const [here, there] = states;
+        if (here.pending || there.pending || here.levels?.length !== 0 ||
+            here.partner !== there.id || there.partner !== here.id)
+          throw fail("mesh_assignment_changed");
+        return res.json(await send[0]({
+          action: "release", id: here.id, partner: there.id, revision: here.revision,
+        }));
+      }
       const staged = [];
       for (const [i, call] of send.entries()) {
         const { id, revision } = states[i],
@@ -723,5 +736,6 @@ export function create_mesh_levels_router({
     });
   router.post("/status", handle(false));
   router.post("/save", handle(true));
+  router.post("/release", handle("release"));
   return router;
 }

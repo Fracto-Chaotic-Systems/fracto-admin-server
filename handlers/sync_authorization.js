@@ -10,7 +10,7 @@ export function is_lab_sync_request(req, env = process.env) {
   )
     return false;
   const path = `${req.baseUrl || ""}${req.path}`;
-  if (req.method === "POST" && ["/mesh-levels/status", "/mesh-levels/save"].includes(path))
+  if (req.method === "POST" && ["/mesh-levels/status", "/mesh-levels/save", "/mesh-levels/release"].includes(path))
     return true;
   if (
     req.method === "POST" &&
