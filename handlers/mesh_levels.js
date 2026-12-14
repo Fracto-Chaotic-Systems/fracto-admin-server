@@ -1,0 +1,427 @@
+import express from "express";
+import { createHash, randomUUID } from "node:crypto";
+import { mesh_level_peers } from "@fracto/sdk/utils/SyncPeers.js";
+import { cors_origin } from "@fracto/sdk/utils/Cors.js";
+import {
+  LEVEL_POLICY_PROTOCOL,
+  normalize_levels,
+  policy_operation,
+  policy_error as fail,
+} from "@fracto/sdk/terrain/LevelAssignment.js";
+
+const hash = (value) =>
+  createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const safe = (fn) => async (req, res) => {
+  try {
+    await fn(req, res);
+  } catch (error) {
+    res.status(error.status || 503).json({
+      error: error.code || "mesh_peer_unavailable",
+      ...(error.details && { details: error.details }),
+    });
+  }
+};
+async function bounded(values, fn) {
+  const result = [];
+  for (let i = 0; i < values.length; i += 4)
+    result.push(...(await Promise.all(values.slice(i, i + 4).map(fn))));
+  return result;
+}
+function validate(status, group) {
+  if (
+    status?.protocol !== LEVEL_POLICY_PROTOCOL ||
+    status.group_id !== group ||
+    typeof status.id !== "string" ||
+    typeof status.boot_id !== "string" ||
+    typeof status.revision !== "string" ||
+    !Number.isInteger(status.peer_count)
+  )
+    throw fail("mesh_policy_upgrade_required", 503);
+  normalize_levels(status.levels);
+  return status;
+}
+
+/** The edited server coordinates its own intent; peers can only grant claims. */
+export class MeshLevelCoordinator {
+  constructor({ local, remote, peers = mesh_level_peers, env = process.env }) {
+    Object.assign(this, { local, remote, peers, env });
+    this.members = [];
+    this.tail = Promise.resolve();
+  }
+  call(action, body = {}) {
+    return this.local("/levels", { ...body, action });
+  }
+  exclusive(fn) {
+    const result = this.tail.then(fn);
+    this.tail = result.catch(() => {});
+    return result;
+  }
+  async snapshot(body = {}) {
+    const value = await this.call(body.id ? "operation" : "status", body);
+    return body.id ? value : { ...value, peer_count: this.peers().size };
+  }
+  async discover() {
+    try {
+      const rows = await this.scan();
+      this.issue = null;
+      return rows;
+    } catch (error) {
+      this.issue = {
+        code: error.code || "mesh_peer_unavailable",
+        details: error.details,
+      };
+      throw error;
+    }
+  }
+  async scan() {
+    const entries = [...this.peers()];
+    if (entries.length > 63) throw fail("mesh_membership_changed", 503);
+    const local = await this.snapshot();
+    const group = this.env.FRACTO_MESH_GROUP_ID || "default";
+    const rows = [
+      { status: validate(local, group), url: null, destination: null },
+      ...(await bounded(entries, async ([url, destination]) => {
+        try {
+          const status = validate(
+            await this.remote(destination, "/level-policy/status", {}),
+            group,
+          );
+          return { status, url, destination };
+        } catch (error) {
+          // Older admin routers fall through unknown peer paths to browser
+          // origin checks. Verify the old read-only route before diagnosing
+          // rejected credentials, and never treat old grants as new reservations.
+          let legacy;
+          if (
+            ["mesh_peer_origin_rejected", "mesh_catalog_incompatible"].includes(
+              error.code,
+            ) ||
+            error.status === 404
+          ) {
+            try {
+              const result = await this.remote(destination, "/levels", {
+                action: "status",
+              });
+              if (
+                typeof result.id === "string" &&
+                typeof result.pending === "boolean" &&
+                (result.levels === null || Array.isArray(result.levels))
+              ) {
+                if (result.levels !== null) normalize_levels(result.levels);
+                legacy = {
+                  id: result.id,
+                  protocol: 0,
+                  levels: result.levels,
+                  effective_levels: result.pending ? [] : result.levels,
+                  pending: result.pending,
+                  busy: !!result.busy,
+                };
+              }
+            } catch (probe) {
+              if (probe.code === "sync_peer_unauthorized") error = probe;
+            }
+          }
+          return {
+            url,
+            destination,
+            unavailable:
+              legacy ||
+              error.code === "mesh_catalog_incompatible" ||
+              error.status === 404
+                ? "mesh_policy_upgrade_required"
+                : error.code || "mesh_peer_unavailable",
+            status:
+              legacy || this.members.find((row) => row.url === url)?.status,
+          };
+        }
+      })),
+    ];
+    this.members = rows;
+    const missing = rows.find((row) => row.unavailable);
+    if (missing) throw fail(missing.unavailable, 503, { peer: missing.url });
+    const ids = rows.map((row) => row.status.id).sort();
+    if (new Set(ids).size !== ids.length)
+      throw fail("mesh_duplicate_server_id", 503);
+    const revision = hash([group, ids]);
+    if (
+      rows.some(
+        (row) =>
+          row.status.peer_count !== entries.length ||
+          (row.status.membership_revision &&
+            row.status.membership_revision !== revision),
+      )
+    )
+      throw fail("mesh_membership_changed", 503);
+    const configured = await this.call("configure", {
+      group_id: group,
+      members: ids,
+      membership_revision: revision,
+      peer_revision: hash(
+        entries.map(([url, destination]) => [url, destination.endpoint]).sort(),
+      ),
+    });
+    rows[0].status = { ...configured, peer_count: entries.length };
+    this.members = rows;
+    return rows;
+  }
+  async view() {
+    // Status must remain responsive while the background exchange is waiting on peers.
+    const local = await this.snapshot();
+    const known = this.members.filter((row) => row.url);
+    const members = [...this.peers()].map(([url]) => {
+      const row = known.find((member) => member.url === url);
+      return { ...row?.status, url, reachable: !!row && !row.unavailable };
+    });
+    return { local, members, issue: this.issue };
+  }
+  async notify(record, rows = this.members) {
+    if (record.phase === "preparing") return false;
+    const operation = record.operation;
+    // A pause before initial membership has no participant reservations to release.
+    if (operation.membership_revision === "unconfigured") {
+      await this.call("delivered", { id: operation.id });
+      return true;
+    }
+    const state = await this.snapshot();
+    if (!rows.length || rows.length !== state.members?.length) return false;
+    const results = await bounded(rows, async (row) => {
+      try {
+        const body = { operation, phase: record.phase };
+        const result = row.destination
+          ? await this.remote(row.destination, "/level-policy/decision", body)
+          : await this.call("decision", body);
+        return result.acknowledged === true;
+      } catch {
+        return false;
+      }
+    });
+    if (!results.every(Boolean)) return false;
+    await this.call("delivered", { id: operation.id });
+    return true;
+  }
+  async finish(record, rows) {
+    const { operation } = record;
+    if (record.phase === "preparing") {
+      try {
+        if (operation.additions.length) {
+          for (const row of [...rows].sort((a, b) =>
+            a.status.id.localeCompare(b.status.id),
+          )) {
+            const result = row.destination
+              ? await this.remote(row.destination, "/level-policy/reserve", {
+                  operation,
+                })
+              : await this.call("reserve", { operation });
+            if (!result.granted || result.member !== row.status.id)
+              throw fail("mesh_invalid_response", 502);
+            await this.call("grant", {
+              id: operation.id,
+              member: result.member,
+            });
+          }
+        }
+        record = (await this.call("commit", { id: operation.id })).operation;
+      } catch (error) {
+        // An ambiguous commit must be read back before an abort is attempted.
+        const persisted = (await this.call("operation", { id: operation.id }))
+          .operation;
+        if (persisted?.phase === "committed") record = persisted;
+        else {
+          record = (await this.call("abort", { id: operation.id })).operation;
+          await this.notify(record, rows);
+          throw error;
+        }
+      }
+    }
+    await this.notify(record, rows);
+    return record;
+  }
+  async save(body) {
+    const allowed = [
+      "levels",
+      "expected_revision",
+      "membership_revision",
+      "request_id",
+    ];
+    if (!body || Object.keys(body).some((key) => !allowed.includes(key)))
+      throw fail("mesh_policy_upgrade_required", 400);
+    normalize_levels(body.levels);
+    return this.exclusive(async () => {
+      let rows = [],
+        problem;
+      try {
+        rows = await this.discover();
+      } catch (error) {
+        problem = error;
+      }
+      const state = await this.snapshot();
+      const additions = body.levels.filter(
+        (level) =>
+          state.migration === "candidate" || !state.levels.includes(level),
+      );
+      if (additions.length && problem) throw problem;
+      const record = (await this.call("begin", body)).operation;
+      const result = await this.finish(record, rows);
+      if (rows.length && result.phase === "committed")
+        await this.reconcile(rows);
+      return { ...(await this.view()), operation: result };
+    });
+  }
+  async reconcile(rows) {
+    const local = await this.snapshot();
+    const conflicts = rows.filter(
+      (row) =>
+        row.status.id !== local.id &&
+        row.status.levels.some((level) => local.levels.includes(level)),
+    );
+    if (conflicts.length) {
+      await this.call("hold", { reason: "overlapping_mesh_levels" });
+      throw fail("overlapping_mesh_levels", 409, {
+        members: conflicts.map((row) => row.status.id),
+      });
+    }
+    if (local.migration !== "candidate" && !local.pending && local.hold)
+      await this.call("activate");
+  }
+  async tick() {
+    return this.exclusive(async () => {
+      let rows;
+      try {
+        rows = await this.discover();
+      } catch (error) {
+        // A partition cannot grant new ownership. Previously valid ownership survives.
+        if (
+          [
+            "mesh_membership_changed",
+            "mesh_duplicate_server_id",
+            "mesh_policy_upgrade_required",
+          ].includes(error.code)
+        )
+          await this.call("hold", { reason: error.code });
+        return;
+      }
+      const { operations } = await this.call("outstanding");
+      for (const record of operations) {
+        try {
+          await this.finish(record, rows);
+        } catch {
+          /* terminal decision remains retryable */
+        }
+      }
+      const local = await this.snapshot();
+      if (local.migration === "candidate" && !local.pending) {
+        const record = (
+          await this.call("begin", {
+            levels: local.levels,
+            expected_revision: local.revision,
+            membership_revision: local.membership_revision,
+            request_id: randomUUID(),
+          })
+        ).operation;
+        try {
+          await this.finish(record, rows);
+        } catch {
+          /* conflicts keep candidates paused */
+        }
+      }
+      await this.reconcile(rows);
+    });
+  }
+  start() {
+    let running = false;
+    const tick = () => {
+      if (running) return;
+      running = true;
+      this.tick()
+        .catch(() => {})
+        .finally(() => {
+          running = false;
+        });
+    };
+    const timer = setInterval(tick, 10000);
+    timer.unref();
+    tick();
+    return timer;
+  }
+  async peer(action, body, source) {
+    if (action === "status") {
+      if (Object.keys(body || {}).some((key) => key !== "id"))
+        throw fail("invalid_mesh_request", 400);
+      return this.snapshot(body);
+    }
+    if (!["reserve", "decision"].includes(action))
+      throw fail("invalid_mesh_request", 403);
+    const operation = policy_operation(body.operation);
+    const destination = this.peers().get(source);
+    if (!destination) throw fail("sync_peer_unauthorized", 403);
+    const remote = await this.remote(destination, "/level-policy/status", {});
+    if (remote.id !== operation.requester)
+      throw fail("sync_peer_unauthorized", 403);
+    if (action === "reserve") await this.discover();
+    else {
+      const { operation: decision } = await this.remote(
+        destination,
+        "/level-policy/status",
+        { id: operation.id },
+      );
+      if (
+        !decision ||
+        !equal(decision.operation, operation) ||
+        decision.phase !== body.phase ||
+        decision.phase === "preparing"
+      )
+        throw fail("mesh_assignment_changed");
+    }
+    return this.call(action, { operation, phase: body.phase });
+  }
+}
+
+export function create_mesh_levels_router({ coordinator, ...options } = {}) {
+  const control = coordinator || new MeshLevelCoordinator(options),
+    router = express.Router();
+  // Exact installation origin applies in both administrator and isolated lab modes.
+  router.use((req, res, next) => {
+    const origin = cors_origin(req.get("origin"), { serialized: true });
+    const env = control.env;
+    const allowed = [
+      env.FRACTO_UI_ORIGIN || `http://localhost:${env.FRACTO_UI_PORT || 3006}`,
+      env.FRACTO_LAB_SYNC_ORIGIN,
+    ]
+      .filter(Boolean)
+      .map((value) => cors_origin(value));
+    if (req.method === "POST" && (!origin || !allowed.includes(origin)))
+      return res.status(403).json({ error: "Untrusted request origin" });
+    next();
+  });
+  router.post(
+    "/status",
+    safe(async (req, res) => {
+      if (Object.keys(req.body || {}).length)
+        throw fail("mesh_policy_upgrade_required", 400);
+      res.set("Cache-Control", "no-store").json(await control.view());
+    }),
+  );
+  router.post(
+    "/save",
+    safe(async (req, res) => {
+      const result = await control.save(req.body);
+      res
+        .set("Cache-Control", "no-store")
+        .status(result.operation.phase === "preparing" ? 202 : 200)
+        .json(result);
+    }),
+  );
+  router.get(
+    "/operations/:id",
+    safe(async (req, res) =>
+      res
+        .set("Cache-Control", "no-store")
+        .json(await control.call("operation", { id: req.params.id })),
+    ),
+  );
+  router.post("/release", (_req, res) =>
+    res.status(409).json({ error: "mesh_policy_upgrade_required" }),
+  );
+  return router;
+}

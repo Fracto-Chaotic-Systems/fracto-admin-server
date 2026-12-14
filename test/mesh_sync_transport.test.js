@@ -103,3 +103,30 @@ test("unknown peer error details are replaced by a fixed error code", async () =
     { code: "mesh_sync_failed", status: 500 },
   );
 });
+
+test("browser-origin failures are not mislabeled as rejected peer credentials", async () => {
+  await assert.rejects(
+    mesh_request(
+      "http://mesh.invalid/level-policy/status",
+      {},
+      {},
+      {
+        fetcher: async () =>
+          Response.json({ error: "Untrusted request origin" }, { status: 403 }),
+      },
+    ),
+    { code: "mesh_peer_origin_rejected", status: 403 },
+  );
+  await assert.rejects(
+    mesh_request(
+      "http://mesh.invalid/level-policy/status",
+      {},
+      {},
+      {
+        fetcher: async () =>
+          Response.json({ error: "sync_peer_unauthorized" }, { status: 403 }),
+      },
+    ),
+    { code: "sync_peer_unauthorized", status: 403 },
+  );
+});

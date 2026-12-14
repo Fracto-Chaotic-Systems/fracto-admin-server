@@ -43,3 +43,5 @@ See [the rollout gate](../MESH_SYNC.md#two-server-rollout-gate) for scope and in
 The replication tests use simulated scheduler ticks to verify peer rotation,
 idle backoff, slow transfers, failed acknowledgements and retry deadlines.
 The canary runs the actual scheduler and reports drain time after production.
+
+`mesh_level_assignment.test.js` exercises three-server ownership races, local-only browser authorization, offline releases, migration and recovery. `mesh_level_peer_fixture.mjs` launches independent admin/tiles processes for shared-token endpoint identity and impersonation checks.

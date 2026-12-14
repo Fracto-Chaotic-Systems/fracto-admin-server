@@ -31,7 +31,7 @@ Route implementations mounted by the Admin service's root `index.js`.
   failed-acquisition cleanup, and compatibility with legacy peer endpoints.
   Progress carries allowlisted scan/validation stages, current/total counts and
   trusted receipt/full-check counters; unknown peer fields are never forwarded.
-- `mesh_sync.js`: version-2 numerical-generation/profile negotiation through the
+- `mesh_sync.js`: protocol-3 numerical-generation/profile negotiation through the
   cheap authenticated peer `/identity` route before either store is reserved.
   Catalogs retain per-file verification and recovery counts; storage validation
   and legacy-file repair belong to the tiles service. See `../MESH_SYNC.md`.
@@ -56,3 +56,9 @@ policy for every API, including errors and logs.
 The adaptive sender in `mesh_replication.js` rotates eligible peers, limits
 concurrency and uses local acknowledgement counts to pace delivery.
 See [mesh sharing](../MESH_SYNC.md#incremental-replication-opt-in) for tuning.
+
+`mesh_levels.js` coordinates local server-owned mesh levels, all-member durable reservations and restart recovery. Its peer endpoints grant claims only; the old pair assignment mutations are rejected. See [mesh levels](../MESH_LEVELS.md).
+
+Legacy policy probes use the existing authenticated status route to distinguish an unsupported new endpoint from rejected credentials. Browser-Origin failures have a distinct fixed transport code; legacy state never grants ownership.
+
+Generation coordination uses explicit canonical `FRACTO_MESH_LEVEL_PEERS` when supplied; identity challenges for mutations are restricted to that selected map, so aliases in the general address book cannot impersonate or displace a selected member.

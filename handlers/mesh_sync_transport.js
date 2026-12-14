@@ -1,5 +1,17 @@
 const fail = (code, status) => Object.assign(Error(code), { code, status });
 const peer_errors = new Set([
+  "mesh_assignment_changed",
+  "mesh_level_not_assigned",
+  "overlapping_mesh_levels",
+  "mesh_membership_changed",
+  "mesh_policy_starting",
+  "mesh_policy_upgrade_required",
+  "mesh_duplicate_server_id",
+  "mesh_peer_unavailable",
+  "mesh_peer_origin_rejected",
+  "invalid_mesh_peer_configuration",
+  "invalid_mesh_levels",
+  "mesh_assignment_failed",
   "mesh_settings_changed",
   "mesh_receiving_disabled",
   "invalid_mesh_code",
@@ -53,8 +65,12 @@ export async function mesh_request(
 ) {
   const pathname = new URL(url).pathname,
     paged = pathname.includes("/paged-sessions"),
-    replication = pathname.includes("/replication/");
+    replication = pathname.includes("/replication/"),
+    policy =
+      pathname.includes("/level-policy/") ||
+      pathname.endsWith("/mesh-sync/levels");
   const repeatable =
+    policy ||
     /\/(identity|status|page|heartbeat|reset|close|batch-read|batch-write)$/.test(
       pathname,
     ) ||
@@ -76,9 +92,11 @@ export async function mesh_request(
         signal: AbortSignal.timeout(
           pathname.endsWith("/replication/identify")
             ? 4000
-            : replication || (paged && !file)
-              ? 30000
-              : 240000,
+            : pathname.endsWith("/level-policy/status")
+              ? 5000
+              : replication || policy || (paged && !file)
+                ? 30000
+                : 240000,
         ),
       });
       let size = 0;
@@ -87,13 +105,15 @@ export async function mesh_request(
         size += chunk.length;
         if (
           size >
-          (paged || replication
-            ? pathname.includes("/read/") ||
-              pathname.endsWith("/batch-read") ||
-              (replication && pathname.endsWith("/read"))
-              ? limit
-              : 2 * 1024 * 1024
-            : 64 * 1024 * 1024)
+          (policy
+            ? 64 * 1024
+            : paged || replication
+              ? pathname.includes("/read/") ||
+                pathname.endsWith("/batch-read") ||
+                (replication && pathname.endsWith("/read"))
+                ? limit
+                : 2 * 1024 * 1024
+              : 64 * 1024 * 1024)
         )
           throw fail("mesh_transfer_limit", 413);
         chunks.push(Buffer.from(chunk));
@@ -111,15 +131,30 @@ export async function mesh_request(
       }
       if (!value || typeof value !== "object" || Array.isArray(value))
         throw fail("mesh_invalid_response", 502);
-      if (!response.ok)
-        throw fail(
-          peer_errors.has(value.error)
-            ? value.error
-            : [401, 403].includes(response.status)
-              ? "sync_peer_unauthorized"
-              : "mesh_sync_failed",
+      if (!response.ok) {
+        const error = fail(
+          value.error === "Untrusted request origin"
+            ? "mesh_peer_origin_rejected"
+            : peer_errors.has(value.error)
+              ? value.error
+              : [401, 403].includes(response.status)
+                ? "sync_peer_unauthorized"
+                : "mesh_sync_failed",
           response.status,
         );
+        if (
+          value.error === "overlapping_mesh_levels" &&
+          typeof value.details?.member === "string" &&
+          /^[a-zA-Z0-9_-]{1,80}$/.test(value.details.member) &&
+          Array.isArray(value.details.levels) &&
+          value.details.levels.length <= 33 &&
+          value.details.levels.every(
+            (n) => Number.isInteger(n) && n >= 2 && n <= 34,
+          )
+        )
+          error.details = value.details;
+        throw error;
+      }
       return value;
     } catch (error) {
       if (error.status) throw error;

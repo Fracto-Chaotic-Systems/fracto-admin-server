@@ -221,7 +221,7 @@ publications eligible for that peer and its retained delivery records. Older
 files with neither record still need manual sync.
 
 Open Server Awareness, select a remote server and find **Automatic Mesh Sharing**
-below the level assignments. Enable sharing, choose a direction and save local
+in the mesh sharing panel. Mesh generation levels are managed independently on each server; see [server-owned mesh levels](MESH_LEVELS.md). Enable sharing, choose a direction and save local
 settings. Repeat on the other server. For a two-way merge of new files choose
 Send and receive on each side. For one-way delivery choose Send only on the
 source and Receive only on the destination. Each server owns its permissions.
@@ -367,15 +367,14 @@ Drain time fell by about 74–76% versus Phase 5. Generation still outpaced
 delivery. Retain the bounded pilot procedure and measure sustained load
 on the actual pair before increasing production.
 
-### Releasing a paused level assignment
+### Server-owned generation levels
 
-POST `/mesh-levels/release` on the host that is moving. Use the existing
-admin or lab sync authorization, the old server_url and current local_revision
-and remote_revision. First save an empty local level list with the old partner.
-Both sides must be idle, committed and mutually paired. Release clears only
-the local partner, keeps its list empty, and advances the revision. The peer
-transport cannot request release. Save a new division before resuming production.
-The other host retains its previous grant and partner reference.
+The former paired assignment and partner-release workflow is retired. Open the
+owning server's UI, choose This server → Meshes and edit only its local levels.
+To move a level, remove it on its old owner before acquiring it on the new one.
+All configured peers coordinate exclusive reservations; an unreachable member
+blocks new acquisition. See [configuration, migration and recovery](MESH_LEVELS.md).
+File synchronization and automatic sharing retain their own destination controls.
 
 ### Login-free lab origins
 
