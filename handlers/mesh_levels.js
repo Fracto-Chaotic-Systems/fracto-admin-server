@@ -1,3 +1,4 @@
+import { MeshOnboarding } from "./mesh_onboarding.js";
 import express from "express";
 import { createHash, randomUUID } from "node:crypto";
 import { mesh_level_peers } from "@fracto/sdk/utils/SyncPeers.js";
@@ -45,7 +46,35 @@ function validate(status, group) {
 /** The edited server coordinates its own intent; peers can only grant claims. */
 export class MeshLevelCoordinator {
   constructor({ local, remote, peers = mesh_level_peers, env = process.env }) {
-    Object.assign(this, { local, remote, peers, env });
+    Object.assign(this, { local, remote, env });
+    this.bootstrapPeers = peers;
+    this.peers = () =>
+      this.registry?.current
+        ? new Map(
+            this.registry.current.connections.map((connection) => [
+              connection.url,
+              connection,
+            ]),
+          )
+        : peers();
+    this.authPeers = () =>
+      new Map([
+        ...(this.registry?.current
+          ? this.registry.current.connections.map((connection) => [
+              connection.url,
+              connection,
+            ])
+          : peers()),
+        ...(this.registry?.current?.connections || []).map((connection) => [
+          connection.url,
+          connection,
+        ]),
+        ...(this.registry?.staged || []).map((connection) => [
+          connection.url,
+          connection,
+        ]),
+      ]);
+    this.onboarding = new MeshOnboarding(this);
     this.members = [];
     this.tail = Promise.resolve();
   }
@@ -78,7 +107,9 @@ export class MeshLevelCoordinator {
     const entries = [...this.peers()];
     if (entries.length > 63) throw fail("mesh_membership_changed", 503);
     const local = await this.snapshot();
-    const group = this.env.FRACTO_MESH_GROUP_ID || "default";
+    const group = local.managed_membership
+      ? local.group_id
+      : this.env.FRACTO_MESH_GROUP_ID || "default";
     const rows = [
       { status: validate(local, group), url: null, destination: null },
       ...(await bounded(entries, async ([url, destination]) => {
@@ -87,6 +118,8 @@ export class MeshLevelCoordinator {
             await this.remote(destination, "/level-policy/status", {}),
             group,
           );
+          if (destination.id && destination.id !== status.id)
+            throw fail("mesh_duplicate_server_id", 503);
           return { status, url, destination };
         } catch (error) {
           // Older admin routers fall through unknown peer paths to browser
@@ -143,6 +176,20 @@ export class MeshLevelCoordinator {
     const ids = rows.map((row) => row.status.id).sort();
     if (new Set(ids).size !== ids.length)
       throw fail("mesh_duplicate_server_id", 503);
+    if (
+      rows.length > 1 &&
+      rows.every((row) => row.status.membership_protocol === 1)
+    ) {
+      // A copied store must not resume as the original machine. A current
+      // member witnesses this server at its own canonical configured endpoint.
+      const witness = await this.remote(
+        rows[1].destination,
+        "/level-policy/witness",
+        { id: local.id },
+      );
+      if (witness.id !== local.id || witness.boot_id !== local.boot_id)
+        throw fail("mesh_duplicate_server_id", 503);
+    }
     const revision = hash([group, ids]);
     if (
       rows.some(
@@ -166,6 +213,7 @@ export class MeshLevelCoordinator {
     return rows;
   }
   async view() {
+    await this.onboarding.config();
     // Status must remain responsive while the background exchange is waiting on peers.
     const local = await this.snapshot();
     const known = this.members.filter((row) => row.url);
@@ -248,6 +296,9 @@ export class MeshLevelCoordinator {
       throw fail("mesh_policy_upgrade_required", 400);
     normalize_levels(body.levels);
     return this.exclusive(async () => {
+      await this.onboarding.config();
+      if ((await this.snapshot()).membership_pending)
+        throw fail("mesh_membership_pending", 409);
       let rows = [],
         problem;
       try {
@@ -286,6 +337,9 @@ export class MeshLevelCoordinator {
   }
   async tick() {
     return this.exclusive(async () => {
+      await this.onboarding.tick();
+      const membership = await this.snapshot();
+      if (membership.membership_pending) return;
       let rows;
       try {
         rows = await this.discover();
@@ -350,6 +404,17 @@ export class MeshLevelCoordinator {
         throw fail("invalid_mesh_request", 400);
       return this.snapshot(body);
     }
+    if (action === "witness") {
+      const destination = this.peers().get(source);
+      if (!destination) throw fail("sync_peer_unauthorized", 403);
+      const identity = await this.remote(
+        destination,
+        "/level-policy/status",
+        {},
+      );
+      if (identity.id !== body.id) throw fail("mesh_duplicate_server_id", 503);
+      return { id: identity.id, boot_id: identity.boot_id };
+    }
     if (!["reserve", "decision"].includes(action))
       throw fail("invalid_mesh_request", 403);
     const operation = policy_operation(body.operation);
@@ -394,6 +459,30 @@ export function create_mesh_levels_router({ coordinator, ...options } = {}) {
       return res.status(403).json({ error: "Untrusted request origin" });
     next();
   });
+  for (const action of ["invite", "join", "approve", "reject", "cancel"]) {
+    router.post(
+      "/membership/" + action,
+      safe(async (req, res) => {
+        const fields = {
+          invite: ["url"],
+          join: ["url", "group_url", "code", "request_id"],
+          approve: ["id"],
+          reject: ["id"],
+          cancel: [],
+        }[action];
+        if (
+          !req.body ||
+          Object.keys(req.body).some((key) => !fields.includes(key))
+        )
+          throw fail("invalid_mesh_request", 400);
+        const result =
+          action === "cancel"
+            ? await control.onboarding.cancel()
+            : await control.onboarding[action](req.body);
+        res.set("Cache-Control", "no-store").json(result);
+      }),
+    );
+  }
   router.post(
     "/status",
     safe(async (req, res) => {

@@ -101,7 +101,11 @@ export function create_mesh_peer_router({
       });
     }),
   );
-  async function sourceKey(req, candidates = replicationPeers) {
+  async function sourceKey(
+    req,
+    candidates = replicationPeers,
+    identify = "/replication/identify",
+  ) {
     const keys = req.sync_peer_keys.filter((key) => candidates.has(key));
     if (!keys.length) throw fail("sync_peer_unauthorized", 403);
     if (keys.length === 1) return keys[0];
@@ -117,7 +121,7 @@ export function create_mesh_peer_router({
         keys.map(async (key) => {
           const answer = await peer_mesh_request(
             candidates.get(key),
-            "/replication/identify",
+            identify,
             { nonce },
           );
           if (
@@ -147,10 +151,87 @@ export function create_mesh_peer_router({
       ),
     );
   }
-  for (const action of ["status", "reserve", "decision"]) {
+  const authorizeLevels = async (req, res, next) => {
+    try {
+      await levels.onboarding.config();
+      const map = levels.registry?.current
+        ? levels.authPeers()
+        : new Map([...peers(), ...levels.authPeers()]);
+      req.mesh_auth_peers = map;
+      require_sync_peer(() => map)(req, res, next);
+    } catch (error) {
+      res
+        .status(error.status || 503)
+        .json({ error: error.code || "mesh_peer_unavailable" });
+    }
+  };
+  router.post(
+    "/level-policy/identify",
+    authorizeLevels,
+    express.json({ limit: "1kb" }),
+    safe(async (req, res) => {
+      const nonce = req.body?.nonce;
+      if (typeof nonce !== "string" || !/^[a-f0-9-]{36}$/.test(nonce))
+        throw fail("invalid_mesh_request", 400);
+      res.json({
+        proofs: req.sync_peer_keys.map((key) =>
+          proof(replicaId(req.mesh_auth_peers.get(key)), nonce),
+        ),
+      });
+    }),
+  );
+  for (const action of [
+    "request",
+    "verify",
+    "decision",
+    "decline",
+    "cancel",
+    "prepare",
+    "apply",
+    "finish",
+  ]) {
+    router.post(
+      "/enrollment/" + action,
+      express.json({ limit: "64kb" }),
+      safe(async (req, res) => {
+        res
+          .set("Cache-Control", "no-store")
+          .json(
+            await levels.onboarding.enrollment(
+              action,
+              req.body || {},
+              req.get("x-fracto-enrollment-token"),
+            ),
+          );
+      }),
+    );
+  }
+  for (const action of ["status", "prepare", "apply", "finish"]) {
+    router.post(
+      "/level-policy/membership/" + action,
+      authorizeLevels,
+      express.json({ limit: "64kb" }),
+      safe(async (req, res) => {
+        const source =
+          action === "status"
+            ? null
+            : await sourceKey(
+                req,
+                levels.authPeers(),
+                "/level-policy/identify",
+              );
+        res
+          .set("Cache-Control", "no-store")
+          .json(
+            await levels.onboarding.participant(action, req.body || {}, source),
+          );
+      }),
+    );
+  }
+  for (const action of ["status", "reserve", "decision", "witness"]) {
     router.post(
       "/level-policy/" + action,
-      require_sync_peer(peers),
+      authorizeLevels,
       express.json({ limit: "64kb" }),
       safe(async (req, res) =>
         res
@@ -159,7 +240,13 @@ export function create_mesh_peer_router({
             await levels.peer(
               action,
               req.body || {},
-              action === "status" ? null : await sourceKey(req, levels.peers()),
+              action === "status"
+                ? null
+                : await sourceKey(
+                    req,
+                    levels.peers(),
+                    "/level-policy/identify",
+                  ),
             ),
           ),
       ),

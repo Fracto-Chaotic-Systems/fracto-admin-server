@@ -62,3 +62,5 @@ See [mesh sharing](../MESH_SYNC.md#incremental-replication-opt-in) for tuning.
 Legacy policy probes use the existing authenticated status route to distinguish an unsupported new endpoint from rejected credentials. Browser-Origin failures have a distinct fixed transport code; legacy state never grants ownership.
 
 Generation coordination uses explicit canonical `FRACTO_MESH_LEVEL_PEERS` when supplied; identity challenges for mutations are restricted to that selected map, so aliases in the general address book cannot impersonate or displace a selected member.
+
+`mesh_onboarding.js` coordinates additive UI enrollment: one-use invitations, candidate callbacks, all-member prepare/commit/completion, mesh-only credential provisioning and journal replay. `mesh_levels.js` loads persisted connections before startup discovery; peer routes authorize staged/current mesh credentials separately from replication. See `../MESH_LEVELS.md`.

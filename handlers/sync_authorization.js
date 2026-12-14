@@ -24,6 +24,11 @@ export function is_lab_sync_request(req, env = process.env) {
   if (
     req.method === "POST" &&
     [
+      "/mesh-levels/membership/invite",
+      "/mesh-levels/membership/join",
+      "/mesh-levels/membership/approve",
+      "/mesh-levels/membership/reject",
+      "/mesh-levels/membership/cancel",
       "/mesh-levels/status",
       "/mesh-levels/save",
       "/mesh-levels/release",

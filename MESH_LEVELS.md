@@ -30,8 +30,7 @@ On first successful discovery, the tiles service pins the sorted installation
 IDs, group digest and local peer-address configuration in its SQLite settings.
 URLs are not installation IDs. Duplicate live IDs and mismatching membership
 hold generation. Later peer-map changes cannot silently remove an offline
-owner: restore the saved configuration to clear the hold. Group resizing is a
-coordinated maintenance task, not an operation exposed by this settings editor.
+owner: restore the saved configuration to clear the hold. New servers join through the invitation and approval flow below. Removal and replacement of existing members still require coordinated maintenance.
 Never delete ownership records or remove an unreachable peer to acquire its level.
 
 New installations start paused. Each tiles process holds generation at startup
@@ -153,3 +152,70 @@ levels, never as paused. No legacy status is accepted as an exclusive reservatio
 Upgrade the peer before production activation; do not rotate working secrets or
 add browser Origin headers to bypass this guard. A real `sync_peer_unauthorized`
 response remains an authentication error.
+
+## UI onboarding for new lab machines
+
+After installing this version on the lab servers, membership can be created or
+extended without editing environment files, copying peer secrets or restarting
+servers for each join. Normal local administrator access or the existing explicit
+lab UI policy remains required.
+
+1. On an existing server, open **This server → Meshes → Lab mesh membership**.
+   Enter its LAN/proxy address reachable by the other machines and choose
+   **Create invitation**. Copy the one-use invitation code; it expires after ten
+   minutes if unclaimed. This is an enrollment capability, not a group peer secret.
+2. Open the new machine's own UI. Its saved levels must be empty and it must not
+   already belong to a multi-server group. Enter its reachable address, the
+   inviting server's address and the invitation code, then **Request to join**.
+   It remains unassigned and held while approval is pending.
+3. On the inviting server, compare the candidate address and server identity with
+   the new server's own display, then choose **Approve membership**. All existing
+   members must be online, idle and running membership protocol 1. Any assigned
+   level overlap or changed snapshot rejects approval.
+4. Wait for reconciliation. Existing level lists stay unchanged; the new server
+   still has no assigned levels. Assign levels only through that server's own UI
+   after its group is verified. **Reject request** and **Cancel join request**
+   handle unprepared requests; prepared changes recover from their durable decision.
+
+The tiles-owned `terrain/Membership.js` stores invitation hashes, scoped temporary
+credentials, requests, coordinator decisions, participant barriers and the current
+private mesh-only connection registry in SQLite. Browser status returns only
+allowlisted public summaries; incident peer credentials are never returned to
+browsers, copied to another service's configuration, or enabled for database/file
+replication. `handlers/mesh_onboarding.js` owns HTTP orchestration. SDK
+`terrain/Membership.js` validates canonical descriptors and bounded, additive-only
+proposals; it owns no service storage.
+
+Each proposal contains the exact old membership/revision, one unassigned candidate,
+canonical identities/addresses and every member's level/revision snapshot. Every
+participant serializes a prepare barrier and validates its snapshot before granting.
+The inviter durably commits only with all grants. Participants confirm that decision
+back at the inviter before applying it. A separate completion receipt proves all
+members committed before barriers are released. Lost replies, concurrent invitations
+and restarts cannot turn an unknown outcome into a rollback or duplicate membership.
+Aborted operations and completed decisions retain replay protection.
+
+On every startup, admin loads the persisted private registry before authorizing mesh
+coordination or discovering membership. After a UI-managed join, that registry is
+authoritative over old bootstrap peer selections and group IDs. It checks each
+canonical endpoint against its stored server identity and requires the same member
+set/revision and disjoint levels before activating local production. Missing members,
+cloned identities, corrupt/lost registry data and interrupted transitions remain held;
+there is no automatic eviction, timeout-based claim release or forced activation.
+The supervisor now supplies a private sibling-service token even in anonymous lab
+mode, so a new machine does not need a manually configured internal token.
+
+Browser mutations use `POST /mesh-levels/membership/{invite,join,approve,reject,cancel}`
+with exact local Origin and existing authorization. Peer membership commands use
+`/mesh-sync/peer/level-policy/membership/{status,prepare,apply,finish}` with mesh-only
+credentials and endpoint identity checks. Bootstrap enrollment uses
+`/mesh-sync/peer/enrollment/{request,verify,decision,decline,cancel,prepare,apply,finish}`:
+unclaimed requests require a valid invitation before any outbound callback, and all
+other commands require the candidate's scoped temporary credential. Bodies remain
+bounded to 64 KiB; proposals are capped to leave room for incident credentials.
+No browser input can set another server's level list.
+
+Run `npm run test:mesh-onboarding` for SDK, UI, multi-server HTTP, disk reopen,
+concurrent coordinator, partial commit and SQLite rollback checks. Installing or
+upgrading the software is still a deployment step; routine machine enrollment and
+level assignment afterward happen in the UI.

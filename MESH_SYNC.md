@@ -7,9 +7,7 @@ database synchronization and does not require matching SQL migrations.
 Both servers need this code, including the tiles-service sync endpoints. The
 existing `FRACTO_DATABASE_SYNC_PEERS` trusted-peer configuration and pair-specific
 secret are reused; see [DATABASE_SYNC.md](DATABASE_SYNC.md). The admin service
-contacts only its own tiles service with `FRACTO_INTERNAL_SERVICE_TOKEN`. Configure
-that private token on the supervisor when authentication is disabled; authenticated
-launches already generate one when none is supplied. It is never sent to another
+contacts only its own tiles service with `FRACTO_INTERNAL_SERVICE_TOKEN`. Supervisor launches generate that private token when none is supplied, including anonymous labs. An explicitly configured token is retained. It is never sent to another
 server or browser. No additional volume is required: files remain in `meshes/`
 beneath the configured tile volume/source directory.
 

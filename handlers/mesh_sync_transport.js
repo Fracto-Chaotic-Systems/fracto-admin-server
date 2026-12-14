@@ -1,5 +1,9 @@
 const fail = (code, status) => Object.assign(Error(code), { code, status });
 const peer_errors = new Set([
+  "mesh_membership_pending",
+  "mesh_membership_busy",
+  "mesh_join_requires_pause",
+  "mesh_invitation_invalid",
   "mesh_assignment_changed",
   "mesh_level_not_assigned",
   "overlapping_mesh_levels",
@@ -68,6 +72,7 @@ export async function mesh_request(
     replication = pathname.includes("/replication/"),
     policy =
       pathname.includes("/level-policy/") ||
+      pathname.includes("/enrollment/") ||
       pathname.endsWith("/mesh-sync/levels");
   const repeatable =
     policy ||

@@ -25,15 +25,14 @@ if (process.argv.includes("--serve-fixture")) {
     peers: () => map,
     env: {},
   });
-  app.use(
-    "/mesh-sync/peer",
-    create_mesh_peer_router({
-      local,
-      peers: () => map,
-      replicationPeers: map,
-      levels: coordinator,
-    }),
-  );
+  const peerRouter = create_mesh_peer_router({
+    local,
+    peers: () => map,
+    replicationPeers: map,
+    levels: coordinator,
+  });
+  app.use("/mesh-sync/peer", peerRouter);
+  app.use("/api/admin/mesh-sync/peer", peerRouter);
   await serve_fixture(app, express, {
     configure({ peers }) {
       map.clear();
@@ -45,6 +44,9 @@ if (process.argv.includes("--serve-fixture")) {
       return coordinator.view();
     },
     read: () => coordinator.snapshot(),
+    invite: (body) => coordinator.onboarding.invite(body),
+    join: (body) => coordinator.onboarding.join(body),
+    approve: (body) => coordinator.onboarding.approve(body),
     tick: () => coordinator.tick(),
     save: (body) => coordinator.save(body),
     send({ url, operation }) {

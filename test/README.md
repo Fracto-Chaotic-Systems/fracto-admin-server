@@ -45,3 +45,5 @@ idle backoff, slow transfers, failed acknowledgements and retry deadlines.
 The canary runs the actual scheduler and reports drain time after production.
 
 `mesh_level_assignment.test.js` exercises three-server ownership races, local-only browser authorization, offline releases, migration and recovery. `mesh_level_peer_fixture.mjs` launches independent admin/tiles processes for shared-token endpoint identity and impersonation checks.
+
+`mesh_onboarding.test.js` uses isolated disk-backed owner fixtures and four/five-node HTTP groups to cover environment-free enrollment, standalone group creation, scoped invitations, concurrent coordinators, partial delivery, cold cache/disk reopen, missing or changed identities and paused candidates.
