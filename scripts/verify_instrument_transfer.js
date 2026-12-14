@@ -1,3 +1,4 @@
+import { diagnostic_path } from "@fracto/sdk/utils/DiagnosticLogs.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
@@ -20,7 +21,7 @@ const { values } = parseArgs({
     midi: { type: "string" },
     output: {
       type: "string",
-      default: "logs/instrument_transfer_verification.json",
+      default: "instrument_transfer_verification.json",
     },
   },
 });
@@ -29,7 +30,7 @@ assert.ok(
   "Usage: node scripts/verify_instrument_transfer.js --source <instrument directory> --midi <MIDI file> [--output <report.json>]",
 );
 const source = path.resolve(values.source),
-  output = path.resolve(values.output);
+  output = diagnostic_path("instruments", values.output);
 assert.ok(
   !output.startsWith(source + path.sep),
   "Report must be outside the source library",
@@ -233,7 +234,6 @@ try {
   assert.ok(path.basename(scratch).startsWith("fracto-transfer-acceptance-"));
   await fs.rm(scratch, { recursive: true, force: true });
   report.finished_at = new Date().toISOString();
-  await fs.mkdir(path.dirname(output), { recursive: true });
   await fs.writeFile(output, JSON.stringify(report, null, 2) + "\n");
   console.log(JSON.stringify({ result: report.result, output }));
 }
