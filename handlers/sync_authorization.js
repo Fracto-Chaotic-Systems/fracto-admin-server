@@ -3,14 +3,15 @@ import { require_administrator } from "@fracto/sdk/utils/AdminAuthorization.js";
 
 /** Separate, explicit write access for isolated labs. The read-only bypass is
  * deliberately unchanged, and peer exchange still requires its own secret. */
+export const lab_sync_enabled = (env = process.env) =>
+  env.FRACTO_ADMIN_SYNC_LAB_BYPASS === "true" &&
+  env.FRACTO_AUTH_MODE === "none" &&
+  env.FRACTO_AUTH_REQUIRED !== "true";
+
 export function is_lab_sync_request(req, env = process.env) {
-  if (
-    env.FRACTO_ADMIN_SYNC_LAB_BYPASS !== "true" ||
-    env.FRACTO_AUTH_MODE !== "none" ||
-    env.FRACTO_AUTH_REQUIRED === "true"
-  )
-    return false;
+  if (!lab_sync_enabled(env)) return false;
   const path = `${req.baseUrl || ""}${req.path}`;
+  if (req.method === "POST" && ["/log-retention/scan", "/log-retention/remove"].includes(path)) return true;
   if (req.method === "POST" && ["/mesh-levels/status", "/mesh-levels/save", "/mesh-levels/release"].includes(path))
     return true;
   if (

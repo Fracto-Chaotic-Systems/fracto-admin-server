@@ -1,3 +1,4 @@
+import {create_log_retention_router} from "./handlers/log_retention.js";
 import express from 'express'
 import {create_service_cors} from "@fracto/sdk/utils/Cors.js";
 import chalk from "chalk";
@@ -36,6 +37,7 @@ app.use('/mesh-sync/peer', create_mesh_peer_router());
 start_replication();
 app.use('/instrument-transfer/peer', create_instrument_peer_router());
 app.use('/instrument-transfer', create_instrument_transfer_router());
+app.use('/log-retention', create_log_retention_router());
 app.use(express.json());
 app.use('/mesh-sync', create_sync_authorizer(), create_mesh_sync_router());
 app.use('/mesh-sharing', create_sync_authorizer(), create_mesh_sharing_router());
