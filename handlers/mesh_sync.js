@@ -119,11 +119,30 @@ export function create_mesh_peer_router({
     try {
       const key = await Promise.any(
         keys.map(async (key) => {
-          const answer = await peer_mesh_request(
-            candidates.get(key),
-            identify,
-            { nonce },
-          );
+          let answer;
+          try {
+            answer = await peer_mesh_request(candidates.get(key), identify, {
+              nonce,
+            });
+          } catch (error) {
+            // Older level-policy peers expose the same process identity proof
+            // only through replication. Keep the nonce and destination binding;
+            // never fall back after an actual credential or proof rejection.
+            if (
+              identify !== "/level-policy/identify" ||
+              (![
+                "mesh_peer_origin_rejected",
+                "mesh_catalog_incompatible",
+              ].includes(error.code) &&
+                error.status !== 404)
+            )
+              throw error;
+            answer = await peer_mesh_request(
+              candidates.get(key),
+              "/replication/identify",
+              { nonce },
+            );
+          }
           if (
             !Array.isArray(answer.proofs) ||
             !answer.proofs.includes(proof(id, nonce))

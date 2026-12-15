@@ -16,6 +16,7 @@ if (process.argv.includes("--serve-fixture")) {
       import.meta.url,
     ),
   );
+  const options = JSON.parse(process.env.FRACTO_TEST_FIXTURE_OPTIONS || "{}");
   const map = new Map(),
     app = express();
   const local = (_, body) => owner.request("apply", { id: "A", body });
@@ -25,6 +26,14 @@ if (process.argv.includes("--serve-fixture")) {
     peers: () => map,
     env: {},
   });
+  // Match the pre-onboarding router, which sent unknown policy paths to
+  // the browser Origin guard while exposing replication identity proofs.
+  if (options.legacy_identity)
+    app.use((req, res, next) =>
+      req.path.endsWith("/level-policy/identify")
+        ? res.status(403).json({ error: "Untrusted request origin" })
+        : next(),
+    );
   const peerRouter = create_mesh_peer_router({
     local,
     peers: () => map,

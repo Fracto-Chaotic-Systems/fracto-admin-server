@@ -219,3 +219,18 @@ Run `npm run test:mesh-onboarding` for SDK, UI, multi-server HTTP, disk reopen,
 concurrent coordinator, partial commit and SQLite rollback checks. Installing or
 upgrading the software is still a deployment step; routine machine enrollment and
 level assignment afterward happen in the UI.
+
+### Mixed identity endpoint versions
+
+Older protocol-1 admin processes expose endpoint identity challenges only at
+`/replication/identify`. New peers first use `/level-policy/identify`, and retry
+that older fixed path only when the newer route is unsupported (404 or the
+legacy browser-Origin fallback). The same fresh nonce, configured destination,
+process identity proof and policy-owner check are required. A credential error,
+invalid proof or timeout does not trigger compatibility fallback, and this does
+not grant replication access to mesh-only credentials.
+
+A successful status poll alone does not establish mutation authorization.
+If levels do not save, inspect the actual save error and operation record. Check
+`/api/main/healthz` build repository revisions on every running server; an updated
+checkout or completed build does not prove the serving container was replaced.

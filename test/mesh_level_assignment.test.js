@@ -317,13 +317,13 @@ test("membership changes cannot silently omit an offline member", async (t) => {
   await committed(await A.save([]));
 });
 
-test("shared lab credentials identify three separate server processes and reject impersonation", async (t) => {
+test("shared lab credentials authenticate mixed identity endpoint versions and reject impersonation", async (t) => {
   const fixtures = [];
   for (let index = 0; index < 3; index++)
     fixtures.push(
       await launch_service_fixture(
         new URL("./mesh_level_peer_fixture.mjs", import.meta.url),
-        {},
+        { legacy_identity: index === 0 },
         t,
       ),
     );

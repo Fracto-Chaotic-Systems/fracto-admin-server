@@ -49,3 +49,7 @@ The canary runs the actual scheduler and reports drain time after production.
 `mesh_onboarding.test.js` uses isolated disk-backed owner fixtures and four/five-node HTTP groups to cover environment-free enrollment, standalone group creation, scoped invitations, concurrent coordinators, partial delivery, cold cache/disk reopen, missing or changed identities and paused candidates.
 
 The independent-process onboarding approval uses an explicit two-minute fixture request deadline and a three-minute whole-test deadline. Its composite peer exchanges must not be cut off by the default 15-second control request timeout on busy image builders.
+
+The shared-token independent-process assignment regression includes an older
+identity router that rejects the newer fixed path. It verifies a committed save,
+refusal of another server claiming that level, and rejection of impersonation.
