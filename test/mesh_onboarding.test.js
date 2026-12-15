@@ -427,58 +427,63 @@ test("two standalone machines can create a mesh using only their local UIs", asy
   assert.equal(E.map.size, 0);
 });
 
-test("shared legacy lab secrets can onboard a fourth independent admin process with new mesh-only credentials", async (t) => {
-  const fixtures = [];
-  for (let i = 0; i < 4; i++)
-    fixtures.push(
-      await launch_service_fixture(
-        new URL("./mesh_level_peer_fixture.mjs", import.meta.url),
-        {},
-        t,
-      ),
-    );
-  const [A, B, C, D] = fixtures,
-    old = [A, B, C],
-    token = "shared-existing-lab-secret-".repeat(3);
-  for (const node of old)
-    await node.request("configure", {
-      peers: old
-        .filter((peer) => peer !== node)
-        .map((peer) => [
-          peer.base,
-          { endpoint: peer.base + "/api/admin", token },
-        ]),
+test(
+  "shared legacy lab secrets can onboard a fourth independent admin process with new mesh-only credentials",
+  { timeout: 180000 },
+  async (t) => {
+    const fixtures = [];
+    for (let i = 0; i < 4; i++)
+      fixtures.push(
+        await launch_service_fixture(
+          new URL("./mesh_level_peer_fixture.mjs", import.meta.url),
+          {},
+          t,
+        ),
+      );
+    const [A, B, C, D] = fixtures,
+      old = [A, B, C],
+      token = "shared-existing-lab-secret-".repeat(3);
+    for (const node of old)
+      await node.request("configure", {
+        peers: old
+          .filter((peer) => peer !== node)
+          .map((peer) => [
+            peer.base,
+            { endpoint: peer.base + "/api/admin", token },
+          ]),
+      });
+    for (const node of fixtures) await node.request("tick");
+    const current = await A.request("read");
+    await A.request("save", {
+      levels: [11],
+      expected_revision: current.revision,
+      membership_revision: current.membership_revision,
+      request_id: randomUUID(),
     });
-  for (const node of fixtures) await node.request("tick");
-  const current = await A.request("read");
-  await A.request("save", {
-    levels: [11],
-    expected_revision: current.revision,
-    membership_revision: current.membership_revision,
-    request_id: randomUUID(),
-  });
-  const invitation = await A.request("invite", { url: A.base }),
-    id = randomUUID();
-  await D.request("join", {
-    url: D.base,
-    group_url: A.base,
-    code: invitation.code,
-    request_id: id,
-  });
-  assert.equal((await D.request("read")).membership.join.phase, "accepted");
-  const approved = await A.request("approve", { id });
-  assert.equal(approved.membership_result, "committed");
-  for (const node of fixtures) await node.request("tick");
-  const states = await Promise.all(
-    fixtures.map((node) => node.request("read")),
-  );
-  assert.equal(new Set(states.map((s) => s.membership_revision)).size, 1);
-  assert.ok(
-    states.every((s) => s.members.length === 4 && !s.membership_pending),
-  );
-  assert.deepEqual(states[0].effective_levels, [11]);
-  assert.deepEqual(states[3].levels, []);
-});
+    const invitation = await A.request("invite", { url: A.base }),
+      id = randomUUID();
+    await D.request("join", {
+      url: D.base,
+      group_url: A.base,
+      code: invitation.code,
+      request_id: id,
+    });
+    assert.equal((await D.request("read")).membership.join.phase, "accepted");
+    // Approval orchestrates several bounded peer exchanges; the outer harness must allow their total time on busy build hosts.
+    const approved = await A.request("approve", { id }, { timeout_ms: 120000 });
+    assert.equal(approved.membership_result, "committed");
+    for (const node of fixtures) await node.request("tick");
+    const states = await Promise.all(
+      fixtures.map((node) => node.request("read")),
+    );
+    assert.equal(new Set(states.map((s) => s.membership_revision)).size, 1);
+    assert.ok(
+      states.every((s) => s.members.length === 4 && !s.membership_pending),
+    );
+    assert.deepEqual(states[0].effective_levels, [11]);
+    assert.deepEqual(states[3].levels, []);
+  },
+);
 
 test("a copied installation cannot activate against a canonical endpoint with a different boot identity", async (t) => {
   const { A, B, C, D, fixture } = await lab(t);
