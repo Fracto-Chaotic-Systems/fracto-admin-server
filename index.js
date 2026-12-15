@@ -1,3 +1,12 @@
+import { create_remote_configuration_router } from "./handlers/server_configuration.js";
+import { register_configuration_handler } from "@fracto/sdk/utils/ConfigurationRuntime.js";
+// These policy functions read process.env on every authorized request.
+for (const name of ["FRACTO_ADMIN_SYNC_LAB_BYPASS"]) {
+  register_configuration_handler(name, {
+    apply(value) { if (value === null) delete process.env[name]; else process.env[name] = value; },
+    read() { return process.env[name] ?? null; },
+  });
+}
 import {create_log_retention_router} from "./handlers/log_retention.js";
 import express from 'express'
 import {create_service_cors} from "@fracto/sdk/utils/Cors.js";
@@ -14,7 +23,7 @@ import {handle_reference_document, handle_reference_tree} from "./handlers/refer
 import {handle_ports} from "./handlers/ports.js";
 import {handle_login_events, handle_user_update, handle_users} from "./handlers/users.js";
 import { create_database_sync_proxy } from "./handlers/database_sync_proxy.js";
-import {mesh_level_coordinator, create_mesh_sharing_router, create_mesh_levels_router, create_mesh_peer_router, create_mesh_sync_router} from "./handlers/mesh_sync.js";
+import {mesh_level_coordinator, peer_mesh_request, create_mesh_sharing_router, create_mesh_levels_router, create_mesh_peer_router, create_mesh_sync_router} from "./handlers/mesh_sync.js";
 import {start_replication} from "./handlers/mesh_replication.js";
 import {create_sync_authorizer} from "./handlers/sync_authorization.js";
 import {create_instrument_peer_router, create_instrument_transfer_router} from "./handlers/instrument_transfer.js";
@@ -34,6 +43,7 @@ app.use('/database-sync/peer', create_database_sync_proxy(true));
 app.use('/database-sync', create_sync_authorizer(), create_database_sync_proxy());
 app.use('/table-transfer', create_sync_authorizer(), create_database_sync_proxy(false, '/internal/table-transfer'));
 app.use('/mesh-sync/peer', create_mesh_peer_router());
+app.use("/server-config", create_remote_configuration_router({ levels: mesh_level_coordinator, remote: peer_mesh_request }));
 start_replication();
 mesh_level_coordinator.start();
 app.use('/instrument-transfer/peer', create_instrument_peer_router());

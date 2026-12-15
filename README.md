@@ -270,3 +270,9 @@ An installation may provide an ignored `runtime/ports.json` file (or set
 `FRACTO_PORTS_FILE`) with a `{ "ports": { ... } }` object. Environment
 variables such as `FRACTO_DATA_PORT` override file values. The map is validated
 for integer, unique TCP ports before it is returned.
+
+## Server configuration inspection
+
+The Servers **config** tab uses root-owned configuration APIs. POST `/server-config/remote` checks the source browser's configuration-editor access with root, then selects a current mesh member. POST peer `/mesh-sync/peer/level-policy/configuration/status` verifies existing peer credentials and endpoint identity before requesting a redacted root snapshot. The target must opt in with `FRACTO_CONFIG_PEER_READ=true`. There is no peer write route; the sync lab bypass grants no inventory access.
+
+The entry point registers a live handler for `FRACTO_ADMIN_SYNC_LAB_BYPASS`; authorization reads it on every request. Deploy matching root/SDK, tiles and UI revisions together. See root `deploy/SERVER_CONFIGURATION.md` for persistence, pairing and HTTP contracts.

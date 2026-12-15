@@ -1,3 +1,4 @@
+import { local_configuration_request } from "./server_configuration.js";
 import {
   MeshLevelCoordinator,
   create_mesh_levels_router as levels_router,
@@ -197,6 +198,16 @@ export function create_mesh_peer_router({
           proof(replicaId(req.mesh_auth_peers.get(key)), nonce),
         ),
       });
+    }),
+  );
+  router.post(
+    "/level-policy/configuration/status",
+    authorizeLevels,
+    express.json({ limit: "1kb" }),
+    safe(async (req, res) => {
+      const source = await sourceKey(req, req.mesh_auth_peers, "/level-policy/identify");
+      if (!levels.peers().has(source)) throw fail("configuration_peer_not_in_membership", 403);
+      res.set("Cache-Control", "no-store").json(await local_configuration_request("remote-status"));
     }),
   );
   for (const action of [
