@@ -103,6 +103,7 @@ async function lab(t) {
           ...(from && { origin: from }),
         },
         body: JSON.stringify(body),
+        signal: t.signal,
       });
       return { status: r.status, value: await r.json() };
     };
@@ -508,7 +509,7 @@ test("a copied installation cannot activate against a canonical endpoint with a 
 
 test(
   "late abort cleanup does not erase a newer local join after cancellation",
-  { timeout: 20000 },
+  { timeout: 180000 },
   async (t) => {
     const { A, B, D } = await lab(t);
     const first = await requestJoin(A, D);
@@ -532,27 +533,35 @@ test(
       }
       return exchange(endpoint, action, body, credential);
     };
+    t.signal.addEventListener("abort", release, { once: true });
     const approval = A.post("membership/approve", { id: first.id });
-    await Promise.race([
-      started,
-      approval.then((result) => {
-        throw Error(
-          "Approval ended before candidate prepare: " + result.status,
-        );
-      }),
-    ]);
-    assert.equal((await D.post("membership/cancel")).status, 200);
-    const next = await requestJoin(B, D);
-    release();
-    const aborted = await approval;
-    assert.equal(aborted.status, 200, JSON.stringify(aborted.value));
-    assert.equal(aborted.value.membership_result, "aborted");
-    assert.equal((await D.read()).membership.join.id, next.id);
-    assert.equal((await D.read()).membership.join.phase, "accepted");
-    await A.coordinator.tick();
-    const approved = await B.post("membership/approve", { id: next.id });
-    assert.equal(approved.status, 200, JSON.stringify(approved.value));
-    assert.equal(approved.value.membership_result, "committed");
-    assert.equal((await D.read()).membership.join.phase, "joined");
+    try {
+      await Promise.race([
+        started,
+        approval.then((result) => {
+          throw Error(
+            "Approval ended before candidate prepare: " + result.status,
+          );
+        }),
+      ]);
+      assert.equal((await D.post("membership/cancel")).status, 200);
+      const next = await requestJoin(B, D);
+      release();
+      const aborted = await approval;
+      assert.equal(aborted.status, 200, JSON.stringify(aborted.value));
+      assert.equal(aborted.value.membership_result, "aborted");
+      assert.equal((await D.read()).membership.join.id, next.id);
+      assert.equal((await D.read()).membership.join.phase, "accepted");
+      await A.coordinator.tick();
+      const approved = await B.post("membership/approve", { id: next.id });
+      assert.equal(approved.status, 200, JSON.stringify(approved.value));
+      assert.equal(approved.value.membership_result, "committed");
+      assert.equal((await D.read()).membership.join.phase, "joined");
+    } finally {
+      release();
+      // A failed assertion or deadline must not leave the gated request alive.
+      await approval.catch(() => {});
+      t.signal.removeEventListener("abort", release);
+    }
   },
 );

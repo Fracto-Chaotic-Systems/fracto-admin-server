@@ -53,3 +53,10 @@ The independent-process onboarding approval uses an explicit two-minute fixture 
 The shared-token independent-process assignment regression includes an older
 identity router that rejects the newer fixed path. It verifies a committed save,
 refusal of another server claiming that level, and rejection of impersonation.
+
+The late-abort/new-join regression also has a three-minute whole-test deadline:
+its five-node setup and two membership transactions exceed a short wall-clock
+budget on busy builders. Test-owned browser requests use the test abort signal;
+the injected prepare gate is always released and its request settled during
+failure/timeout cleanup. The assertions still require the newer join to survive
+late abort delivery and then commit successfully. Production deadlines are unchanged.
