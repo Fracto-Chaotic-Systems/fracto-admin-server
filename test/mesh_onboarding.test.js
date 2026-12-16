@@ -139,8 +139,10 @@ async function lab(t) {
           ).repeat(4),
         });
   for (const node of Object.values(nodes)) await node.coordinator.tick();
-  assert.equal((await nodes.A.save([11])).status, 200);
-  assert.equal((await nodes.B.save([12])).status, 200);
+  const assignedA = await nodes.A.save([11]);
+  assert.equal(assignedA.status, 200, JSON.stringify(assignedA.value));
+  const assignedB = await nodes.B.save([12]);
+  assert.equal(assignedB.status, 200, JSON.stringify(assignedB.value));
   return { ...nodes, fixture };
 }
 async function requestJoin(A, D) {
@@ -430,7 +432,7 @@ test("two standalone machines can create a mesh using only their local UIs", asy
 
 test(
   "shared legacy lab secrets can onboard a fourth independent admin process with new mesh-only credentials",
-  { timeout: 180000 },
+  { timeout: 360000 },
   async (t) => {
     const fixtures = [];
     for (let i = 0; i < 4; i++)

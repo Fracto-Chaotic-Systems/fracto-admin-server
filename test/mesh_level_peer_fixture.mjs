@@ -63,5 +63,5 @@ if (process.argv.includes("--serve-fixture")) {
         operation,
       });
     },
-  });
+  }, { close: () => owner.close() });
 }
