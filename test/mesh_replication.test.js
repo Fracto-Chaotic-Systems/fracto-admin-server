@@ -103,6 +103,44 @@ test("adaptive sender drains, cools idle queues and backs off under pressure", a
   assert.deepEqual(calls, [0, 50, 300, 800, 2100, 4100, 9100, 11100]);
 });
 
+test("replication delay warns once until all failed peers acknowledge delivery, without stopping retries", async (t) => {
+  let tick, now = 0;
+  t.mock.method(globalThis, "setInterval", (callback) => {
+    tick = callback;
+    return { unref() {} };
+  });
+  t.mock.method(Date, "now", () => now);
+  const warnings = [], calls = [], responses = { a: "offline", b: "offline" };
+  t.mock.method(console, "warn", (message) => warnings.push(message));
+  start_replication(new Map([["a", {}], ["b", {}]]), async peer => {
+    calls.push([peer, now]);
+    if (responses[peer] === "offline")
+      throw Object.assign(Error("private peer failure"), { retry: 5 });
+    return responses[peer];
+  }, 2);
+  const step = async (time, changes = {}) => {
+    now = time;
+    Object.assign(responses, changes);
+    tick();
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  await step(0);
+  assert.deepEqual(warnings, ["Mesh replication delayed. A retry is scheduled."]);
+  await step(4999);
+  assert.equal(calls.length, 2, "Retry backoff is preserved");
+  await step(5000);
+  assert.equal(calls.length, 4, "Both peers continue retrying");
+  assert.equal(warnings.length, 1);
+  await step(10000, { a: 0, b: 3 });
+  await step(12000, { a: null, b: "offline" });
+  assert.equal(warnings.length, 1, "Idle/partial work or another peer's success does not reset the warning");
+  await step(14000, { a: 2 });
+  await step(17000, { b: 1 });
+  await step(17050, { a: "offline", b: 0 });
+  assert.equal(warnings.length, 2, "A new outage after acknowledged recovery is reported");
+  assert.ok(warnings.every(message => message === warnings[0]));
+});
+
 test("a single sender slot rotates even with a continuous backlog", async (t) => {
   let tick;
   t.mock.method(globalThis, "setInterval", (fn) => {

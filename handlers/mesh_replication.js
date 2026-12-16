@@ -144,6 +144,7 @@ export function start_replication(
   const destinations = [...peers],
     cooldown = new Map(),
     active = new Set(),
+    delayed_peers = new Set(),
     next = new Map();
   let cursor = 0;
   const tick = () => {
@@ -155,6 +156,8 @@ export function start_replication(
       const started = Date.now();
       run(peer, destination)
         .then((count) => {
+          // Idle/partial polls do not prove that a failed peer recovered.
+          if (count > 0) delayed_peers.delete(peer);
           const now = Date.now();
           // Empty polls after a burst taper off. Cold peers stay at 2s.
           const previous = cooldown.get(peer);
@@ -170,7 +173,10 @@ export function start_replication(
         .catch((error) => {
           cooldown.delete(peer);
           next.set(peer, Date.now() + 1000 * (error.retry ?? 60));
-          console.warn("Mesh replication delayed. A retry is scheduled.");
+          const first_delay = delayed_peers.size === 0;
+          delayed_peers.add(peer);
+          if (first_delay)
+            console.warn("Mesh replication delayed. A retry is scheduled.");
         })
         .finally(() => active.delete(peer));
     }
