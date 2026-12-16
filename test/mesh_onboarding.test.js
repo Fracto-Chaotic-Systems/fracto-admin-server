@@ -373,7 +373,7 @@ test("competing coordinators cannot commit two membership extensions of the same
   for (const newcomer of newcomers) assert.deepEqual(newcomer.levels, []);
 });
 
-test("a joining server cannot resume after restart with an unreachable committed member", async (t) => {
+test("a committed UI-managed member resumes offline after restart without obsolete bootstrap configuration", async (t) => {
   const { A, B, C, D, fixture } = await lab(t);
   const { id } = await requestJoin(A, D);
   assert.equal((await A.post("membership/approve", { id })).status, 200);
@@ -381,13 +381,22 @@ test("a joining server cannot resume after restart with an unreachable committed
   assert.equal((await D.save([13])).status, 200);
   await fixture.request("reopen", { id: "D" });
   D.coordinator.registry = null;
+  D.coordinator.members = [];
+  D.control.invalidBootstrap = true;
   D.coordinator.remote = async () => {
-    throw Error("member offline");
+    throw Object.assign(Error("member offline"), {
+      code: "mesh_connection_failed",
+      status: 502,
+    });
   };
   await D.coordinator.tick();
-  assert.deepEqual((await D.read()).levels, [13]);
-  assert.deepEqual((await D.read()).effective_levels, []);
-  assert.ok((await D.read()).hold);
+  const state = await D.read();
+  assert.deepEqual(state.levels, [13]);
+  assert.deepEqual(state.effective_levels, [13]);
+  assert.equal(state.hold, null);
+  assert.equal(state.membership_pending, false);
+  assert.equal(state.members.length, 4);
+  assert.equal((await D.save([13, 14])).status, 503);
 });
 
 test("an invalid invitation is rejected before any callback network request", async (t) => {

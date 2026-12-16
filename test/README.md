@@ -60,3 +60,5 @@ budget on busy builders. Test-owned browser requests use the test abort signal;
 the injected prepare gate is always released and its request settled during
 failure/timeout cleanup. The assertions still require the newer join to survive
 late abort delivery and then commit successfully. Production deadlines are unchanged.
+
+Mesh assignment/onboarding suites cover one/all-peer outages across real disk restart, UI-managed registry recovery, gateway outages, blocked additions and altered peer maps, and durable overlap holds even when a later witness callback times out. New/legacy candidate servers remain paused.

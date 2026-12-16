@@ -12,6 +12,16 @@ import {
 
 const hash = (value) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const offline_errors = new Set([
+  "mesh_peer_unavailable",
+  "mesh_connection_failed",
+  "mesh_request_timeout",
+]);
+const is_offline = (error) =>
+  error.availability_failure !== false &&
+  (offline_errors.has(error.code) ||
+    (["mesh_invalid_response", "mesh_sync_failed"].includes(error.code) &&
+      [502, 503, 504].includes(error.status)));
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const safe = (fn) => async (req, res) => {
   try {
@@ -164,6 +174,7 @@ export class MeshLevelCoordinator {
               error.status === 404
                 ? "mesh_policy_upgrade_required"
                 : error.code || "mesh_peer_unavailable",
+            unavailable_status: error.status,
             status:
               legacy || this.members.find((row) => row.url === url)?.status,
           };
@@ -172,27 +183,16 @@ export class MeshLevelCoordinator {
     ];
     this.members = rows;
     const missing = rows.find((row) => row.unavailable);
-    if (missing) throw fail(missing.unavailable, 503, { peer: missing.url });
-    const ids = rows.map((row) => row.status.id).sort();
+    const available = rows.filter((row) => !row.unavailable);
+    const ids = available.map((row) => row.status.id).sort();
     if (new Set(ids).size !== ids.length)
       throw fail("mesh_duplicate_server_id", 503);
+    const revision = missing ? local.membership_revision : hash([group, ids]);
     if (
-      rows.length > 1 &&
-      rows.every((row) => row.status.membership_protocol === 1)
-    ) {
-      // A copied store must not resume as the original machine. A current
-      // member witnesses this server at its own canonical configured endpoint.
-      const witness = await this.remote(
-        rows[1].destination,
-        "/level-policy/witness",
-        { id: local.id },
-      );
-      if (witness.id !== local.id || witness.boot_id !== local.boot_id)
-        throw fail("mesh_duplicate_server_id", 503);
-    }
-    const revision = hash([group, ids]);
-    if (
-      rows.some(
+      (missing &&
+        local.members &&
+        ids.some((id) => !local.members.includes(id))) ||
+      available.some(
         (row) =>
           row.status.peer_count !== entries.length ||
           (row.status.membership_revision &&
@@ -200,6 +200,42 @@ export class MeshLevelCoordinator {
       )
     )
       throw fail("mesh_membership_changed", 503);
+    if (
+      (missing || local.migration === "complete") &&
+      available.some(
+        (row) =>
+          row.status.id !== local.id &&
+          row.status.levels.some((level) => local.levels.includes(level)),
+      )
+    )
+      throw fail("overlapping_mesh_levels", 409);
+    // Validate reachable evidence even when a different member is offline.
+    const invalid = rows.find(
+      (row) =>
+        row.unavailable &&
+        !is_offline({ code: row.unavailable, status: row.unavailable_status }),
+    );
+    if (invalid)
+      throw Object.assign(
+        fail(invalid.unavailable, 503, { peer: invalid.url }),
+        { availability_failure: false },
+      );
+    if (
+      available.length > 1 &&
+      available.every((row) => row.status.membership_protocol === 1)
+    ) {
+      const witness = await this.remote(
+        available[1].destination,
+        "/level-policy/witness",
+        { id: local.id },
+      );
+      if (witness.id !== local.id || witness.boot_id !== local.boot_id)
+        throw fail("mesh_duplicate_server_id", 503);
+    }
+    if (missing)
+      throw fail(missing.unavailable, 503, {
+        peer: missing.url,
+      });
     const configured = await this.call("configure", {
       group_id: group,
       members: ids,
@@ -350,9 +386,27 @@ export class MeshLevelCoordinator {
             "mesh_membership_changed",
             "mesh_duplicate_server_id",
             "mesh_policy_upgrade_required",
+            "overlapping_mesh_levels",
           ].includes(error.code)
         )
           await this.call("hold", { reason: error.code });
+        else if (is_offline(error)) {
+          const local = await this.snapshot();
+          if (local.hold === "mesh_policy_starting" && !local.pending) {
+            const group = local.managed_membership
+              ? local.group_id
+              : this.env.FRACTO_MESH_GROUP_ID || "default";
+            await this.call("resume", {
+              group_id: group,
+              membership_revision: hash([group, local.members || []]),
+              peer_revision: hash(
+                [...this.peers()]
+                  .map(([url, destination]) => [url, destination.endpoint])
+                  .sort(),
+              ),
+            });
+          }
+        }
         return;
       }
       const { operations } = await this.call("outstanding");

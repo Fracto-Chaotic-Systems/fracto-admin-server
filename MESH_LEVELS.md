@@ -33,12 +33,20 @@ hold generation. Later peer-map changes cannot silently remove an offline
 owner: restore the saved configuration to clear the hold. New servers join through the invitation and approval flow below. Removal and replacement of existing members still require coordinated maintenance.
 Never delete ownership records or remove an unreachable peer to acquire its level.
 
-New installations start paused. Each tiles process holds generation at startup
-until authenticated peer reconciliation completes. After valid ownership is
-established, a network partition preserves existing ownership, but blocks new
-level acquisition. Pausing/removing local levels remains available; release
-notifications retry when peers reconnect. A peer being running but unreachable
-is insufficient to verify a new acquisition.
+New installations and unresolved legacy candidates start paused until peer checks
+establish ownership. A server with previously committed levels can continue
+production through a peer outage, including after its own restart: admin checks
+the local group, persisted membership and peer configuration before recovering
+those exact durable levels. It never borrows an offline server's levels. Pending
+level/membership transactions and known duplicate identities or overlaps remain
+held; safety holds survive process restarts. Reachable peers are still checked
+for conflicting ownership even while another member is unavailable.
+
+New level acquisition and membership changes still require all members. Pausing
+or removing local levels remains available offline; release notices retry after
+reconnection. Distribution failures affect peer copies, not local mesh generation:
+the persistent replication outbox retries delivery, and later mesh synchronization
+can reconcile remaining gaps without changing generation ownership.
 
 ## Durable coordination
 
@@ -64,7 +72,7 @@ operations per poll; peer requests use bounded concurrency, 64 KiB bodies and
 30-second coordination deadlines (five seconds for peer status). Periodic reconciliation runs every ten seconds. A settings
 change requires no active local work, sync lease or publication intent. Claims,
 renewals, uploads and publication check effective policy; worker results also
-carry the policy revision. Persisted jobs resume only after startup activation.
+carry the policy revision. Persisted jobs resume after validated activation or recovery of unchanged committed ownership.
 
 An overlap discovered outside the normal protocol holds affected generation.
 Resolve it through local edits on the involved servers. There is no automatic
@@ -199,8 +207,9 @@ On every startup, admin loads the persisted private registry before authorizing 
 coordination or discovering membership. After a UI-managed join, that registry is
 authoritative over old bootstrap peer selections and group IDs. It checks each
 canonical endpoint against its stored server identity and requires the same member
-set/revision and disjoint levels before activating local production. Missing members,
-cloned identities, corrupt/lost registry data and interrupted transitions remain held;
+set/revision and disjoint levels before establishing new ownership. Unreachable
+members do not invalidate unchanged committed local levels. Detected cloned
+identities, corrupt/lost registry data and interrupted transitions remain held;
 there is no automatic eviction, timeout-based claim release or forced activation.
 The supervisor now supplies a private sibling-service token even in anonymous lab
 mode, so a new machine does not need a manually configured internal token.

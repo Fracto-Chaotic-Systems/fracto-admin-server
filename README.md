@@ -276,3 +276,9 @@ for integer, unique TCP ports before it is returned.
 The Servers **config** tab uses root-owned configuration APIs. POST `/server-config/remote` checks the source browser's configuration-editor access with root, then selects a current mesh member. POST peer `/mesh-sync/peer/level-policy/configuration/status` verifies existing peer credentials and endpoint identity before requesting a redacted root snapshot. In explicit anonymous lab mode, browsers have local configuration access without pairing and verified mesh members may inspect redacted inventory automatically. Outside lab mode an administrator session is required at the source and the target must opt in with `FRACTO_CONFIG_PEER_READ=true`. There is no peer write route.
 
 The entry point registers a live handler for `FRACTO_ADMIN_SYNC_LAB_BYPASS`; authorization reads it on every request. Deploy matching root/SDK, tiles and UI revisions together. See root `deploy/SERVER_CONFIGURATION.md` for persistence, lab/administrator access and HTTP contracts.
+
+The level coordinator preserves committed local mesh production during peer
+outages, including restart recovery with unchanged durable membership and peer
+configuration. It checks reachable peers for conflicts before recovery; all-member
+grants remain mandatory for additions. Distribution retries are independent of
+production. See `MESH_LEVELS.md` for outage and safety-hold behavior.

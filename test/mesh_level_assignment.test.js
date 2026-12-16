@@ -39,6 +39,7 @@ async function group(t, divisions = {}) {
     };
     const control = {
       offline: false,
+      unreachable: new Set(),
       dropCommit: false,
       dropDecision: false,
       busy: false,
@@ -56,7 +57,8 @@ async function group(t, divisions = {}) {
       return result;
     };
     const remote = async (destination, path, body) => {
-      if (control.offline) throw Error("unreachable");
+      if (control.offline || control.unreachable.has(destination.endpoint))
+        throw Error("unreachable");
       if (path === "/level-policy/decision" && control.dropDecision)
         throw Error("lost decision");
       return peer_mesh_request(destination, path, body);
@@ -478,4 +480,108 @@ test("selected canonical mesh peers authenticate when the broader address book h
   assert.equal(A.map.has(alias), true);
   assert.deepEqual((await B.read()).levels, [12]);
   assert.equal((await A.coordinator.snapshot()).peer_count, 2);
+});
+
+test("committed levels continue and recover from disk with one or all peers offline; additions remain blocked", async (t) => {
+  const { A, B, C, fixture } = await group(t);
+  await committed(await A.save([11]));
+  await committed(await B.save([12]));
+  await committed(await C.save([13]));
+  A.control.unreachable.add(C.endpoint);
+  await A.coordinator.tick();
+  assert.deepEqual((await A.read()).effective_levels, [11]);
+  await fixture.request("reopen", { id: "A" });
+  assert.deepEqual((await A.read()).effective_levels, []);
+  await A.coordinator.tick();
+  assert.deepEqual((await A.read()).effective_levels, [11]);
+  assert.equal((await A.save([11, 13])).status, 503);
+  assert.equal((await A.save([11, 14])).status, 503);
+  A.control.offline = true;
+  await fixture.request("reopen", { id: "A" });
+  await A.coordinator.tick();
+  assert.deepEqual((await A.read()).effective_levels, [11]);
+  assert.deepEqual((await B.read()).effective_levels, [12]);
+  assert.deepEqual((await C.read()).effective_levels, [13]);
+  A.control.offline = false;
+  A.control.unreachable.clear();
+  const remote = A.coordinator.remote;
+  A.coordinator.remote = async () => {
+    throw Object.assign(Error("gateway unavailable"), {
+      code: "mesh_invalid_response",
+      status: 502,
+    });
+  };
+  await fixture.request("reopen", { id: "A" });
+  await A.coordinator.tick();
+  assert.deepEqual((await A.read()).effective_levels, [11]);
+  for (const [code, status] of [
+    ["mesh_invalid_response", 500],
+    ["sync_peer_unauthorized", 403],
+  ]) {
+    A.coordinator.remote = async () => {
+      throw Object.assign(Error("not an outage"), { code, status });
+    };
+    await fixture.request("reopen", { id: "A" });
+    await A.coordinator.tick();
+    assert.deepEqual((await A.read()).effective_levels, []);
+  }
+  A.coordinator.remote = remote;
+  await A.coordinator.tick();
+  assert.equal((await A.request("/mesh-levels/status")).status, 200);
+  assert.equal(A.coordinator.issue, null);
+});
+
+test("offline recovery cannot initialize a new server or accept a changed local peer map", async (t) => {
+  const { A, B, fixture } = await group(t);
+  A.control.offline = true;
+  await fixture.request("reopen", { id: "A" });
+  await A.coordinator.tick();
+  assert.deepEqual((await A.read()).effective_levels, []);
+  assert.equal((await A.read()).migration, "new");
+  A.control.offline = false;
+  await committed(await A.save([11]));
+  A.control.offline = true;
+  const entry = [...A.map][0];
+  A.map.delete(entry[0]);
+  await fixture.request("reopen", { id: "A" });
+  await A.coordinator.tick();
+  assert.deepEqual((await A.read()).effective_levels, []);
+  A.map.set(...entry);
+  await A.coordinator.tick();
+  assert.deepEqual((await A.read()).effective_levels, [11]);
+  assert.deepEqual((await B.read()).levels, []);
+});
+
+test("a reachable overlap is held even with another peer offline, and the hold survives restart", async (t) => {
+  const { A, B, C, fixture } = await group(t);
+  await committed(await A.save([11]));
+  await committed(await B.save([12]));
+  A.control.unreachable.add(C.endpoint);
+  const remote = A.coordinator.remote;
+  A.coordinator.remote = async (destination, path, body) => {
+    if (path.endsWith("/witness"))
+      throw Object.assign(Error("callback unavailable"), {
+        code: "mesh_request_timeout",
+        status: 504,
+      });
+    return remote(destination, path, body);
+  };
+  B.coordinator.local = async (path, body) => {
+    const state = await B.local(path, body);
+    return body.action === "status" ? { ...state, levels: [11] } : state;
+  };
+  await A.coordinator.tick();
+  assert.equal((await A.read()).hold, "overlapping_mesh_levels");
+  assert.deepEqual((await A.read()).effective_levels, []);
+  A.control.offline = true;
+  await fixture.request("reopen", { id: "A" });
+  await A.coordinator.tick();
+  assert.equal((await A.read()).hold, "overlapping_mesh_levels");
+  assert.deepEqual((await A.read()).effective_levels, []);
+  B.coordinator.local = B.local;
+  A.coordinator.remote = remote;
+  A.control.offline = false;
+  A.control.unreachable.clear();
+  await A.coordinator.tick();
+  assert.deepEqual((await A.read()).effective_levels, [11]);
 });
