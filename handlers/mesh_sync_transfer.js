@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { trace_activity } from "@fracto/sdk/utils/TelemetryContext.js";
+import { local_target } from "@fracto/sdk/utils/TelemetryHttp.js";
 import { MESH_BATCH_FILES } from "@fracto/sdk/terrain/SyncProtocol.js";
 import { stable_json } from "@fracto/sdk/terrain/Identity.js";
 
@@ -120,7 +122,12 @@ export async function transfer_mesh_plan(job, left, right, rows, active) {
         check();
         job.phase = `Sharing ${transfers.length} mesh file${transfers.length === 1 ? "" : "s"}`;
         job.transfer_started = true;
-        return timed("destination_ms", () => target.write_many(transfers));
+        return trace_activity("mesh.share", async span => {
+          const value = await timed("destination_ms", () => target.write_many(transfers));
+          span.event("peer_acknowledged", {itemCount: transfers.length, bytes: transfers.reduce((n,item)=>n+item.record.bytes,0)});
+          span.end("completed", {itemCount: transfers.length, bytes: transfers.reduce((n,item)=>n+item.record.bytes,0)});
+          return value;
+        }, {target: local_target(job.peer?.endpoint || job.server_url), direction: target === right ? "outbound" : "inbound", itemCount:transfers.length});
       },
       check,
     );

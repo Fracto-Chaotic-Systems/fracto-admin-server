@@ -1,3 +1,4 @@
+import { telemetry_fetch as fetch } from "@fracto/sdk/utils/TelemetryFetch.js";
 import express from "express";
 import { internal_service_headers } from "@fracto/sdk/utils/ServiceAuthorization.js";
 import { normalize_peer } from "@fracto/sdk/utils/SyncPeers.js";

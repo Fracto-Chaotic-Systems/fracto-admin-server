@@ -1,3 +1,4 @@
+import { telemetry_fetch as fetch } from "@fracto/sdk/utils/TelemetryFetch.js";
 import { Readable } from "node:stream";
 import { createHash } from "node:crypto";
 import {

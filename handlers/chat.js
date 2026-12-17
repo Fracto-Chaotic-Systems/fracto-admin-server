@@ -1,3 +1,4 @@
+import { telemetry_fetch as fetch } from "@fracto/sdk/utils/TelemetryFetch.js";
 import express from "express";
 import { readFile } from "node:fs/promises";
 import path from "node:path";

@@ -1,3 +1,5 @@
+import { telemetry_fetch as fetch } from "@fracto/sdk/utils/TelemetryFetch.js";
+import { uuid } from "@fracto/sdk/utils/TelemetryContract.js";
 const fail = (code, status) => Object.assign(Error(code), { code, status });
 const peer_errors = new Set([
   "mesh_membership_pending",
@@ -84,12 +86,14 @@ export async function mesh_request(
     limit = 24 * 1024 * 1024;
   if (Buffer.byteLength(payload) > limit)
     throw fail("mesh_transfer_limit", 413);
+  const operationId = uuid();
   for (let attempt = 0; ; attempt++) {
     try {
       const file =
         /\/(read|write|prepare)\/[0-3]{2,34}$/.test(pathname) ||
         /\/(batch-read|batch-write|close)$/.test(pathname);
       const response = await fetcher(url, {
+        telemetry: {operationId, attempt: attempt + 1},
         method: "POST",
         headers: { "content-type": "application/json", ...headers },
         body: payload,

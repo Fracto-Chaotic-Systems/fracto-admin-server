@@ -26,7 +26,8 @@
   },
   "fracto": {
     "commands": {
-      "verify_instrument_transfer": "scripts/verify_instrument_transfer.js"
+      "verify_instrument_transfer": "scripts/verify_instrument_transfer.js",
+      "telemetry_load_fixture": "test/telemetry_load_fixture.mjs"
     }
   }
 }

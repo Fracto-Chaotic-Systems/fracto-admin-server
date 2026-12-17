@@ -1,5 +1,12 @@
 # Admin service tests
 
+The telemetry load fixture accepts `agedSpool` for isolated acknowledged-spool reuse validation and reports initial size, selected journal mode and reclaimed bytes. Shutdown compacts only its fixture-owned spool.
+
+`telemetry_load_fixture.mjs` is an explicit authenticated fixture executable for
+the root representative-load command. It orchestrates separately launched tile
+fixtures over HTTP and runs the real paged mesh synchronization/transfer code.
+It verifies matching stored hashes and never contacts configured mesh peers.
+
 Run focused suites with `node --test test/<file>.test.js`.
 Database sync SQL and compatibility tests now live in the data service's
 `tests/database_sync*.test.js`. Admin's `database_sync_proxy.test.js` covers the

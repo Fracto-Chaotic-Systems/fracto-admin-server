@@ -1,3 +1,4 @@
+import { telemetry_fetch as fetch } from "@fracto/sdk/utils/TelemetryFetch.js";
 import express from "express";
 import path from "node:path";
 import { randomUUID } from "node:crypto";

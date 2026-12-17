@@ -1,3 +1,4 @@
+import { telemetry_fetch as fetch } from "@fracto/sdk/utils/TelemetryFetch.js";
 const DATA_PORT = Number(process.env.FRACTO_DATA_PORT || 3002);
 import { require_administrator } from "@fracto/sdk/utils/AdminAuthorization.js";
 

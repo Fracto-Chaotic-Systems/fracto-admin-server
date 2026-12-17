@@ -1,5 +1,11 @@
 # fracto-admin-server
 
+This service initializes opt-in Node telemetry at its HTTP entry point and uses
+explicit SDK transport wrappers for outbound calls. Root supplies private scoped
+credentials; request/child activity records preserve originating trace context.
+See the root checkout's `docs/server-telemetry.md` for enablement, retained error
+queries and coverage limits. Application response bodies are unchanged.
+
 ## Instrument inventory and preview
 
 [Instrument transfer protocol 1](INSTRUMENT_TRANSFER.md) defines the planned

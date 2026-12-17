@@ -1,4 +1,5 @@
 import { randomUUID, createHash } from "node:crypto";
+import { trace_methods } from "@fracto/sdk/utils/TelemetryContext.js";
 import { normalize_peer } from "@fracto/sdk/utils/SyncPeers.js";
 import {
   compatible_meshes,
@@ -14,6 +15,7 @@ export class PagedMeshSyncJobs {
   constructor({ local, remote, peers }) {
     Object.assign(this, { local, remote, peers });
     this.jobs = new Map();
+    trace_methods(this, {preview: "mesh.share.preview", synchronize: "mesh.share"});
   }
   get(id) {
     const job = this.jobs.get(id);

@@ -1,3 +1,5 @@
+import { start_service_telemetry } from "@fracto/sdk/utils/TelemetryRuntime.js";
+import { telemetry_middleware } from "@fracto/sdk/utils/TelemetryHttp.js";
 import { create_remote_configuration_router } from "./handlers/server_configuration.js";
 import { register_configuration_handler } from "@fracto/sdk/utils/ConfigurationRuntime.js";
 // These policy functions read process.env on every authorized request.
@@ -33,6 +35,8 @@ import {
 } from "@fracto/sdk/utils/AdminAuthorization.js";
 
 const app = express();
+start_service_telemetry("fracto-admin-server");
+app.use(telemetry_middleware);
 
 app.use(create_service_cors());
 
