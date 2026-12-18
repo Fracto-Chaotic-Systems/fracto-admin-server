@@ -1,3 +1,7 @@
+import {
+  check_mesh_record,
+  WINDOW_SYNC_VERSION,
+} from "@fracto/sdk/terrain/SyncProtocol.js";
 import { local_configuration_request } from "./server_configuration.js";
 import {
   MeshLevelCoordinator,
@@ -205,9 +209,16 @@ export function create_mesh_peer_router({
     authorizeLevels,
     express.json({ limit: "1kb" }),
     safe(async (req, res) => {
-      const source = await sourceKey(req, req.mesh_auth_peers, "/level-policy/identify");
-      if (!levels.peers().has(source)) throw fail("configuration_peer_not_in_membership", 403);
-      res.set("Cache-Control", "no-store").json(await local_configuration_request("remote-status"));
+      const source = await sourceKey(
+        req,
+        req.mesh_auth_peers,
+        "/level-policy/identify",
+      );
+      if (!levels.peers().has(source))
+        throw fail("configuration_peer_not_in_membership", 403);
+      res
+        .set("Cache-Control", "no-store")
+        .json(await local_configuration_request("remote-status"));
     }),
   );
   for (const action of [
@@ -400,7 +411,8 @@ export function create_mesh_peer_router({
 
 function validate_catalog(catalog) {
   if (
-    catalog?.version !== 2 ||
+    catalog?.version !==
+      (catalog?.profile?.version === 2 ? WINDOW_SYNC_VERSION : 2) ||
     !valid_source_generation(catalog.source_generation) ||
     !/^[a-f0-9]{32}$/.test(catalog.namespace || "") ||
     !Array.isArray(catalog.records) ||
@@ -409,6 +421,8 @@ function validate_catalog(catalog) {
     throw fail("mesh_catalog_incompatible");
   const seen = new Set();
   for (const record of catalog.records) {
+    if (catalog.version === WINDOW_SYNC_VERSION)
+      check_mesh_record(record, WINDOW_SYNC_VERSION);
     if (
       !/^[0-3]{2,34}$/.test(record.short_code || "") ||
       seen.has(record.short_code) ||

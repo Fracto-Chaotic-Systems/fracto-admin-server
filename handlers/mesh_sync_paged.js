@@ -15,7 +15,10 @@ export class PagedMeshSyncJobs {
   constructor({ local, remote, peers }) {
     Object.assign(this, { local, remote, peers });
     this.jobs = new Map();
-    trace_methods(this, {preview: "mesh.share.preview", synchronize: "mesh.share"});
+    trace_methods(this, {
+      preview: "mesh.share.preview",
+      synchronize: "mesh.share",
+    });
   }
   get(id) {
     const job = this.jobs.get(id);
@@ -142,8 +145,10 @@ export class PagedMeshSyncJobs {
       union = fingerprint();
     for await (const [a, b] of merged_meshes(left, right)) {
       this.active(job);
-      const av = a && ["ready", "stale"].includes(a.status),
-        bv = b && ["ready", "stale"].includes(b.status);
+      const eligible =
+        left.identity?.profile?.version === 2 ? ["ready"] : ["ready", "stale"];
+      const av = a && eligible.includes(a.status),
+        bv = b && eligible.includes(b.status);
       summary.skipped += Number(Boolean(a && !av)) + Number(Boolean(b && !bv));
       if (!av && !bv) continue;
       const conflict = av && bv && a.sha256 !== b.sha256;

@@ -11,6 +11,7 @@ import {
 import { stable_json } from "@fracto/sdk/terrain/Identity.js";
 import {
   MESH_PEER_VALIDATION,
+  WINDOW_PEER_VALIDATION,
   matches_peer_validation,
 } from "@fracto/sdk/terrain/PeerValidation.js";
 
@@ -42,7 +43,11 @@ export class PagedMeshClient {
     this.identity = value.identity;
     this.batch = value.identity.transfer_modes?.includes("batch-v1") === true;
     this.peer_validation =
-      value.identity.transfer_modes?.includes(MESH_PEER_VALIDATION) === true;
+      value.identity.transfer_modes?.includes(
+        value.identity.profile.version === 2
+          ? WINDOW_PEER_VALIDATION
+          : MESH_PEER_VALIDATION,
+      ) === true;
     this.timer = setInterval(async () => {
       if (this.heartbeating) return;
       this.heartbeating = true;
@@ -121,7 +126,7 @@ export class PagedMeshClient {
         await new Promise((resolve) => setTimeout(resolve, 250));
       }
       const page = state.page;
-      check_mesh_page(page, after, this.snapshot);
+      check_mesh_page(page, after, this.snapshot, this.identity.version);
       for (const row of page.records) {
         this.active();
         hash.update(stable_json(row) + "\n");
@@ -163,6 +168,7 @@ export class PagedMeshClient {
       },
       "",
       this.snapshot,
+      this.identity.version,
     );
     if (
       result.record.short_code !== code ||
@@ -236,6 +242,7 @@ export class PagedMeshClient {
         },
         "",
         this.snapshot,
+        this.identity.version,
       );
       if (result.record.short_code !== records[i].short_code)
         throw fail("mesh_invalid_response");
