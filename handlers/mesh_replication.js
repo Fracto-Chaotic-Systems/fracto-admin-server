@@ -1,4 +1,7 @@
-import { replication_candidates } from "@fracto/sdk/utils/SyncPeers.js";
+import {
+  replication_candidates,
+  replication_peers,
+} from "@fracto/sdk/utils/SyncPeers.js";
 import { local_mesh_request, peer_mesh_request } from "./mesh_sync.js";
 
 function outcomes(records, response, allowed) {
@@ -133,8 +136,15 @@ export async function replicate_batch(
   return records.length;
 }
 
+// Keep the full inbound address book for shared-token identity challenges.
+// Only poll the selected partner in the paired flight.
+export function deliveryPeers(env = process.env) {
+  return env.FRACTO_MESH_FLIGHT_MEMBER
+    ? replication_peers(env)
+    : replication_candidates(env);
+}
 export function start_replication(
-  peers = replication_candidates(),
+  peers = deliveryPeers(),
   run = replicate_batch,
   limit = Number(process.env.FRACTO_MESH_ACTIVE_PEERS ?? 2),
 ) {

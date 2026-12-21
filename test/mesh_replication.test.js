@@ -16,6 +16,7 @@ import {
 } from "../handlers/mesh_sync.js";
 import { mesh_request } from "../handlers/mesh_sync_transport.js";
 import {
+  deliveryPeers,
   replicate_batch,
   start_replication,
 } from "../handlers/mesh_replication.js";
@@ -476,4 +477,23 @@ test("shared lab token binds requests to the verified endpoint instead of the fi
     },
   );
   assert.equal(response.status, 403);
+});
+
+test("flight polls only its paired destination even with a shared lab token", () => {
+  const peer = "http://partner",
+    other = "http://outside";
+  const env = {
+    FRACTO_DATABASE_SYNC_PEERS: JSON.stringify(
+      Object.fromEntries(
+        [peer, other].map((endpoint) => [
+          endpoint,
+          { endpoint, token: "t".repeat(32) },
+        ]),
+      ),
+    ),
+    FRACTO_MESH_REPLICATION_PEERS: JSON.stringify([peer]),
+  };
+  assert.deepEqual([...deliveryPeers(env).keys()], [peer, other]);
+  env.FRACTO_MESH_FLIGHT_MEMBER = "local";
+  assert.deepEqual([...deliveryPeers(env).keys()], [peer]);
 });
