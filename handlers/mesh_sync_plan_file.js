@@ -60,7 +60,7 @@ export class MeshPlanFile {
       throw fail("mesh_plan_storage_failed", 507);
     }
   }
-  async *rows() {
+  async *rows(version) {
     let pending = "";
     for await (const chunk of createReadStream(this.file, {
       encoding: "utf8",
@@ -73,7 +73,7 @@ export class MeshPlanFile {
         if (!line || line.length > 16384)
           throw fail("mesh_plan_storage_failed", 507);
         const row = JSON.parse(line);
-        check_mesh_record(row.record);
+        check_mesh_record(row.record, version);
         if (
           !["ready", "stale"].includes(row.record.status) ||
           !["keep", "copy"].includes(row.action) ||
@@ -83,7 +83,7 @@ export class MeshPlanFile {
         )
           throw fail("mesh_plan_storage_failed", 507);
         if (row.alternate !== null) {
-          check_mesh_record(row.alternate);
+          check_mesh_record(row.alternate, version);
           if (row.alternate.short_code !== row.code)
             throw fail("mesh_plan_storage_failed", 507);
         }

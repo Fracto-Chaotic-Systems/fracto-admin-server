@@ -1,6 +1,7 @@
 import {
   check_mesh_record,
   WINDOW_SYNC_VERSION,
+  check_mesh_identity,
 } from "@fracto/sdk/terrain/SyncProtocol.js";
 import { local_configuration_request } from "./server_configuration.js";
 import {
@@ -410,9 +411,11 @@ export function create_mesh_peer_router({
 }
 
 function validate_catalog(catalog) {
+  const windowed = catalog?.version >= WINDOW_SYNC_VERSION;
+  if (windowed) check_mesh_identity(catalog);
   if (
-    catalog?.version !==
-      (catalog?.profile?.version === 2 ? WINDOW_SYNC_VERSION : 2) ||
+    (!windowed &&
+      (catalog?.version !== 2 || catalog?.profile?.version !== 1)) ||
     !valid_source_generation(catalog.source_generation) ||
     !/^[a-f0-9]{32}$/.test(catalog.namespace || "") ||
     !Array.isArray(catalog.records) ||
@@ -421,8 +424,8 @@ function validate_catalog(catalog) {
     throw fail("mesh_catalog_incompatible");
   const seen = new Set();
   for (const record of catalog.records) {
-    if (catalog.version === WINDOW_SYNC_VERSION)
-      check_mesh_record(record, WINDOW_SYNC_VERSION);
+    if (catalog.version >= WINDOW_SYNC_VERSION)
+      check_mesh_record(record, catalog.version);
     if (
       !/^[0-3]{2,34}$/.test(record.short_code || "") ||
       seen.has(record.short_code) ||

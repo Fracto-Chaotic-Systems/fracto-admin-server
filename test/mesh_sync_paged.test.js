@@ -6,6 +6,13 @@ import os from "node:os";
 import path from "node:path";
 import { PagedMeshSyncJobs } from "../handlers/mesh_sync_paged.js";
 import { PagedMeshClient } from "../handlers/mesh_sync_paged_client.js";
+import { MeshPlanFile } from "../handlers/mesh_sync_plan_file.js";
+import { plan_mesh_sync } from "../handlers/mesh_sync.js";
+import {
+  TERRAIN_MESH_PROFILE,
+  TERRAIN_MESH_PROFILE_V2 as v2,
+  TERRAIN_MESH_PROFILE_V3 as v3,
+} from "@fracto/sdk/terrain/Profile.js";
 import { mesh_validation_receipt } from "@fracto/sdk/terrain/PeerValidation.js";
 import {
   ordered_pipeline,
@@ -20,7 +27,7 @@ const identity = {
   version: 3,
   source_generation: "paged-test",
   namespace: "a".repeat(32),
-  profile: { version: 1 },
+  profile: TERRAIN_MESH_PROFILE,
 };
 const row = (code, sha = "b") => ({
   short_code: code,
@@ -540,4 +547,32 @@ test("page contracts reject stale snapshots, duplicate records, invalid cursors 
     { ...valid, records: [{ ...row("00"), private: "excluded" }] },
   ])
     assert.throws(() => check_mesh_page(bad, "", "token"));
+});
+
+test("full catalogs and disk-spooled plans enforce v3 masks and separate v2", async (t) => {
+  const record = {
+    ...row("0030"),
+    window_sha256: "c".repeat(64),
+    neighbor_mask: 0xffffff,
+  };
+  const source = { ...identity, version: 5, profile: v3, records: [record] };
+  const dest = { ...source, records: [] };
+  const legacy = { ...dest, version: 4, profile: v2 };
+  assert.deepEqual(plan_mesh_sync(source, dest).records, [record]);
+  assert.throws(() => plan_mesh_sync(legacy, source));
+  assert.throws(() => plan_mesh_sync(source, legacy));
+  assert.throws(() => plan_mesh_sync({ ...source, version: 4 }, dest));
+  const file = await MeshPlanFile.create();
+  t.after(() => file.dispose());
+  await file.add({
+    record,
+    code: record.short_code,
+    target: "remote",
+    action: "copy",
+    alternate: null,
+    expected: null,
+  });
+  await file.finish();
+  assert.deepEqual((await Array.fromAsync(file.rows(5)))[0].record, record);
+  await assert.rejects(file.rows(4).next(), /incompatible/);
 });

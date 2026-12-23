@@ -146,7 +146,7 @@ export class PagedMeshSyncJobs {
     for await (const [a, b] of merged_meshes(left, right)) {
       this.active(job);
       const eligible =
-        left.identity?.profile?.version === 2 ? ["ready"] : ["ready", "stale"];
+        left.identity?.profile?.version >= 2 ? ["ready"] : ["ready", "stale"];
       const av = a && eligible.includes(a.status),
         bv = b && eligible.includes(b.status);
       summary.skipped += Number(Boolean(a && !av)) + Number(Boolean(b && !bv));
@@ -260,7 +260,7 @@ export class PagedMeshSyncJobs {
         job,
         left,
         right,
-        plan.rows(),
+        plan.rows(left.identity.version),
         () => this.active(job),
       );
       job.phase = "Verifying paged mesh checksums";
