@@ -270,7 +270,7 @@ export function create_mesh_peer_router({
       }),
     );
   }
-  for (const action of ["status", "reserve", "decision", "witness"]) {
+  for (const action of ["status", "reserve", "decision", "witness","operator-page"]) {
     router.post(
       "/level-policy/" + action,
       authorizeLevels,

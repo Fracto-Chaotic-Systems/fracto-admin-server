@@ -1,0 +1,32 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { MeshLevelCoordinator } from "../handlers/mesh_levels.js";
+test("operator exchanges bounded source pages only with the enrolled peer", async () => {
+  const local = {
+    revision: "r",
+    operator_v3: { run: "a", enabled: true, counts: {}, digests: {} },
+  };
+  const peer = { ...local, levels: [7] };
+  const pages = [];
+  const control = new MeshLevelCoordinator({
+    peers: () => new Map([["peer", "server"]]),
+    local: async (path, b) =>
+      b.action === "status"
+        ? local
+        : { rows: [["00000000", "a".repeat(64)]], count: 1, scanned: 1 },
+    remote: async (host, path, b) => {
+      assert.equal(host, "server");
+      if (path.endsWith("/status")) return peer;
+      pages.push(b);
+      return { count: 1, scanned: 1 };
+    },
+  });
+  const prepare = (level) =>
+    control.prepareOperator({ level, expected_revision: "r" });
+  await assert.rejects(prepare(7), /overlapping_mesh_levels/);
+  await assert.rejects(prepare(2));
+  await assert.rejects(control.peer("operator-page", {}, "other"));
+  assert.deepEqual(await prepare(8), { scanned: 1, count: 1 });
+  assert.equal(pages.length, 1);
+  assert.equal(pages[0].run, "a");
+});

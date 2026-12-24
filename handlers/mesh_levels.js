@@ -452,7 +452,73 @@ export class MeshLevelCoordinator {
     tick();
     return timer;
   }
+  async prepareOperator({ level, offset = 0, expected_revision }) {
+    const local = await this.snapshot();
+    if (
+      this.peers().size !== 1 ||
+      !local.operator_v3 ||
+      expected_revision !== local.revision ||
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
+      !Number.isInteger(level) ||
+      (level !== 0 && (level < 3 || level > 34))
+    )
+      throw fail("mesh_assignment_changed");
+    const peer = this.peers().values().next().value;
+    const run = local.operator_v3.run;
+    const send = (body) =>
+      this.remote(peer, "/level-policy/operator-page", {
+        level,
+        run,
+        offset,
+        ...body,
+      });
+    if (!level) {
+      if (local.busy && !local.operator_v3.enabled)
+        throw fail("mesh_jobs_active");
+      await send({});
+      return this.call("operator-page", { level, run });
+    }
+    if (!offset) {
+      const other = await this.remote(peer, "/level-policy/status", {});
+      if (!other.operator_v3?.enabled || other.operator_v3.run !== run)
+        throw fail("mesh_operator_mismatch");
+      if (other.levels.includes(level))
+        throw fail("overlapping_mesh_levels", 409, { levels: [level] });
+      if (
+        other.operator_v3.counts[level] &&
+        other.operator_v3.counts[level] === local.operator_v3.counts[level] &&
+        other.operator_v3.digests[level] === local.operator_v3.digests[level]
+      )
+        return {
+          count: local.operator_v3.counts[level],
+          scanned: local.operator_v3.counts[level],
+        };
+    }
+    const { rows, count, scanned } = await this.call("operator-page", {
+      run,
+      level,
+      offset,
+    });
+    const result = await send({ rows, count });
+    if (result.scanned !== scanned || result.count !== count)
+      throw fail("mesh_operator_mismatch");
+    return { count, scanned };
+  }
   async peer(action, body, source) {
+    if (action === "operator-page") {
+      if (!this.peers().has(source) || this.peers().size !== 1)
+        throw fail("sync_peer_unauthorized", 403);
+      const { level, run, offset, rows, count } = body;
+      return this.call(action, {
+        level,
+        run,
+        offset,
+        rows,
+        count,
+        receive: true,
+      });
+    }
     if (action === "status") {
       if (Object.keys(body || {}).some((key) => key !== "id"))
         throw fail("invalid_mesh_request", 400);
@@ -544,6 +610,14 @@ export function create_mesh_levels_router({ coordinator, ...options } = {}) {
         throw fail("mesh_policy_upgrade_required", 400);
       res.set("Cache-Control", "no-store").json(await control.view());
     }),
+  );
+  router.post(
+    "/prepare",
+    safe(async (req, res) =>
+      res
+        .set("Cache-Control", "no-store")
+        .json(await control.prepareOperator(req.body)),
+    ),
   );
   router.post(
     "/save",
