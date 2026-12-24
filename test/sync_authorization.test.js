@@ -14,6 +14,17 @@ const env = {
   FRACTO_UI_ORIGIN: "http://localhost:3106",
 };
 const id = "00000000-0000-4000-8000-000000000001";
+test("level preparation has the same opt-in browser authorization as level saving", () => {
+  const req = { method: "POST", baseUrl: "/mesh-levels", path: "/prepare" };
+  assert.equal(is_lab_sync_request(req, env), true);
+  assert.equal(is_lab_sync_request({ ...req, method: "GET" }, env), false);
+  assert.equal(is_lab_sync_request({ ...req, path: "/takeover" }, env), false);
+  for (const override of [
+    { FRACTO_ADMIN_SYNC_LAB_BYPASS: "false" },
+    { FRACTO_AUTH_MODE: "oidc" },
+    { FRACTO_AUTH_REQUIRED: "true" },
+  ]) assert.equal(is_lab_sync_request(req, { ...env, ...override }), false);
+});
 test("table bundles use the opt-in lab policy with an exact route allowlist", () => {
   for (const [method, path] of [
     ["GET", "/table-transfer/groups"],

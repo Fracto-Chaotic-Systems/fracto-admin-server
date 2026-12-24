@@ -1,6 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { MeshLevelCoordinator } from "../handlers/mesh_levels.js";
+test("operator preparation diagnoses a reachable pre-operator peer before trying to enable it", async () => {
+  const control = new MeshLevelCoordinator({
+    peers: () => new Map([["peer", "server"]]),
+    local: async () => ({ revision: "r", operator_v3: { run: "a", enabled: true } }),
+    remote: async (_, route) => {
+      assert.equal(route, "/level-policy/status");
+      return { levels: [] };
+    },
+  });
+  await assert.rejects(
+    control.prepareOperator({ level: 0, expected_revision: "r" }),
+    /mesh_policy_upgrade_required/,
+  );
+});
 test("operator exchanges bounded source pages only with the enrolled peer", async () => {
   const local = {
     revision: "r",

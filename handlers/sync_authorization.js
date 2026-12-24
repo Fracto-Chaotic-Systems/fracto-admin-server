@@ -30,6 +30,7 @@ export function is_lab_sync_request(req, env = process.env) {
       "/mesh-levels/membership/reject",
       "/mesh-levels/membership/cancel",
       "/mesh-levels/status",
+      "/mesh-levels/prepare",
       "/mesh-levels/save",
       "/mesh-levels/release",
     ].includes(path)

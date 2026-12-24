@@ -14,7 +14,7 @@ import {
   peer_mesh_request,
 } from "../handlers/mesh_sync.js";
 
-async function group(t, divisions = {}) {
+async function group(t, divisions = {}, ids = ["A", "B", "C"]) {
   const fixture = await launch_service_fixture(
     new URL(
       "../../fracto-tiles-server/test/mesh_levels_fixture.mjs",
@@ -27,7 +27,7 @@ async function group(t, divisions = {}) {
     await fixture.request("seed", { id, division });
   const nodes = {},
     token = "shared-lab-token-".repeat(3);
-  for (const id of ["A", "B", "C"]) {
+  for (const id of ids) {
     const app = express(),
       map = new Map(),
       origin = `https://ui-${id.toLowerCase()}.example`;
@@ -57,6 +57,7 @@ async function group(t, divisions = {}) {
       return result;
     };
     const remote = async (destination, path, body) => {
+      if (control.outage) throw control.outage;
       if (control.offline || control.unreachable.has(destination.endpoint))
         throw Error("unreachable");
       if (path === "/level-policy/decision" && control.dropDecision)
@@ -145,6 +146,112 @@ const committed = async (response) => {
   assert.equal(data.operation.phase, "committed");
   return data;
 };
+
+async function operatorPair(t) {
+  const pair = await group(t, {}, ["A", "B"]);
+  const { A, B, fixture } = pair;
+  await committed(await A.save([3, 4, 5, 6, 7]));
+  await committed(await B.save([]));
+  const run = randomUUID();
+  for (const node of [A, B]) {
+    await fixture.request("flight", { id: node.id, run, enabled: node === A });
+    node.prepare = async (level, offset = 0) =>
+      node.request("/mesh-levels/prepare", {
+        level,
+        offset,
+        expected_revision: (await node.read()).revision,
+      });
+  }
+  return pair;
+}
+
+test("admin save enables a paused receiver and prepares level 8 before assigning it", async (t) => {
+  const { A, B } = await operatorPair(t);
+  assert.equal((await B.read()).operator_v3.enabled, false);
+  assert.equal((await A.prepare(0)).status, 200);
+  assert.equal((await B.read()).operator_v3.enabled, true);
+  assert.deepEqual(await (await A.prepare(8)).json(), { scanned: 1, count: 1 });
+  const desired = [3, 4, 5, 6, 7, 8];
+  await committed(await A.save(desired));
+  assert.deepEqual((await A.read()).effective_levels, desired);
+  assert.deepEqual((await B.read()).levels, []);
+  const a = (await A.read()).operator_v3,
+    b = (await B.read()).operator_v3;
+  assert.equal(a.digests[8], b.digests[8]);
+  assert.equal((await B.prepare(8)).status, 409);
+  assert.equal(
+    (await A.request("/mesh-levels/prepare", { level: 0 }, B.origin)).status,
+    403,
+  );
+});
+
+test("operator takeover persists, releases just the displaced level and restores replication authority", async (t) => {
+  const { A, B, fixture } = await operatorPair(t);
+  assert.equal((await A.prepare(0)).status, 200);
+  assert.equal((await B.prepare(8)).status, 200);
+  assert.equal((await B.prepare(9)).status, 200);
+  await committed(await B.save([8, 9]));
+  const levels = [3, 4, 5, 6, 7, 8];
+  assert.equal((await A.save(levels)).status, 409);
+  A.control.outage = Object.assign(Error("offline"), {
+    code: "mesh_connection_failed",
+    status: 502,
+  });
+  assert.equal((await A.prepare(0)).status, 200);
+  assert.equal((await A.prepare(8)).status, 200);
+  assert.notEqual((await A.prepare(10)).status, 200);
+  const saved = await committed(await A.save(levels));
+  assert.deepEqual(saved.local.effective_levels, levels);
+  assert.deepEqual((await B.read()).levels, [8, 9]);
+  assert.equal(
+    (await (await A.save([3, 4, 5, 6, 7])).json()).error,
+    "mesh_takeover_pending",
+  );
+  await fixture.request("reopen", { id: "A" });
+  await A.coordinator.tick();
+  assert.deepEqual((await A.read()).effective_levels, levels);
+  A.control.outage = null;
+  await fixture.request("reopen", { id: "B" });
+  await A.coordinator.tick();
+  await B.coordinator.tick();
+  await A.coordinator.tick();
+  assert.deepEqual((await B.read()).effective_levels, [9]);
+  assert.deepEqual((await A.read()).effective_levels, levels);
+  for (const id of ["A", "B"])
+    assert(await fixture.request("claim", { id, level: 8, owner: saved.local.id }));
+  assert.equal((await B.prepare(8)).status, 409);
+  await committed(await A.save([3, 4, 5, 6, 7]));
+  await committed(await B.save([8, 9]));
+  await B.coordinator.tick();
+  assert.deepEqual((await B.read()).effective_levels, [8, 9]);
+});
+
+test("takeover rejects reachable errors and unclaimed coverage", async (t) => {
+  const { A, B } = await operatorPair(t);
+  await A.prepare(0);
+  await B.prepare(8);
+  await B.prepare(9);
+  await committed(await B.save([8]));
+  const base = [3, 4, 5, 6, 7];
+  A.control.outage = Object.assign(Error("denied"), {
+    code: "sync_peer_unauthorized",
+    status: 403,
+  });
+  assert.notEqual((await A.prepare(0)).status, 200);
+  assert.notEqual((await A.save([...base, 8])).status, 200);
+  A.control.outage = Object.assign(Error("malformed"), {
+    code: "mesh_invalid_response",
+    status: 502,
+  });
+  assert.notEqual((await A.save([...base, 8])).status, 200);
+  A.control.outage = Object.assign(Error("offline"), {
+    code: "mesh_request_timeout",
+    status: 504,
+  });
+  assert.notEqual((await A.save([...base, 8, 9])).status, 200);
+  assert.deepEqual((await A.read()).levels, base);
+  assert.deepEqual((await B.read()).levels, [8]);
+});
 
 test("three servers persist independent levels, reject overlaps and require a local release", async (t) => {
   const { A, B, C, fixture } = await group(t);

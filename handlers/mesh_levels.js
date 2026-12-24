@@ -23,6 +23,24 @@ const is_offline = (error) =>
     (["mesh_invalid_response", "mesh_sync_failed"].includes(error.code) &&
       [502, 503, 504].includes(error.status)));
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const pairedOperator = (local) =>
+  local.operator_v3?.enabled &&
+  local.members?.length === 2 &&
+  local.peer_count === 1 &&
+  local.migration === "complete" &&
+  !local.pending &&
+  !local.membership_pending;
+// Invalid peer data and rejected credentials are not evidence of an outage.
+const takeoverOutage = (error) =>
+  is_offline(error) && offline_errors.has(error.code);
+function replaces(owner, former, n) {
+  const handoff = owner.takeovers?.[n];
+  return (
+    handoff?.from === former.id &&
+    owner.levels.includes(n) &&
+    (!former.takeovers?.[n] || handoff.previous === former.takeovers[n].id)
+  );
+}
 const safe = (fn) => async (req, res) => {
   try {
     await fn(req, res);
@@ -116,7 +134,7 @@ export class MeshLevelCoordinator {
   async scan() {
     const entries = [...this.peers()];
     if (entries.length > 63) throw fail("mesh_membership_changed", 503);
-    const local = await this.snapshot();
+    let local = await this.snapshot();
     const group = local.managed_membership
       ? local.group_id
       : this.env.FRACTO_MESH_GROUP_ID || "default";
@@ -175,8 +193,7 @@ export class MeshLevelCoordinator {
                 ? "mesh_policy_upgrade_required"
                 : error.code || "mesh_peer_unavailable",
             unavailable_status: error.status,
-            status:
-              legacy || this.members.find((row) => row.url === url)?.status,
+            status: legacy || this.members.find((row) => row.url === url)?.status,
           };
         }
       })),
@@ -189,9 +206,7 @@ export class MeshLevelCoordinator {
       throw fail("mesh_duplicate_server_id", 503);
     const revision = missing ? local.membership_revision : hash([group, ids]);
     if (
-      (missing &&
-        local.members &&
-        ids.some((id) => !local.members.includes(id))) ||
+      (missing && local.members && ids.some((id) => !local.members.includes(id))) ||
       available.some(
         (row) =>
           row.status.peer_count !== entries.length ||
@@ -200,15 +215,13 @@ export class MeshLevelCoordinator {
       )
     )
       throw fail("mesh_membership_changed", 503);
-    if (
-      (missing || local.migration === "complete") &&
+    const overlap = () =>
       available.some(
         (row) =>
           row.status.id !== local.id &&
           row.status.levels.some((level) => local.levels.includes(level)),
-      )
-    )
-      throw fail("overlapping_mesh_levels", 409);
+      );
+    if (missing && overlap()) throw fail("overlapping_mesh_levels", 409);
     // Validate reachable evidence even when a different member is offline.
     const invalid = rows.find(
       (row) =>
@@ -216,10 +229,9 @@ export class MeshLevelCoordinator {
         !is_offline({ code: row.unavailable, status: row.unavailable_status }),
     );
     if (invalid)
-      throw Object.assign(
-        fail(invalid.unavailable, 503, { peer: invalid.url }),
-        { availability_failure: false },
-      );
+      throw Object.assign(fail(invalid.unavailable, 503, { peer: invalid.url }), {
+        availability_failure: false,
+      });
     if (
       available.length > 1 &&
       available.every((row) => row.status.membership_protocol === 1)
@@ -236,6 +248,23 @@ export class MeshLevelCoordinator {
       throw fail(missing.unavailable, 503, {
         peer: missing.url,
       });
+    if (local.migration === "complete" && overlap()) {
+      const other = available[1];
+      if (
+        !pairedOperator(local) ||
+        !pairedOperator(other.status) ||
+        local.operator_v3.run !== other.status.operator_v3.run
+      )
+        throw fail("overlapping_mesh_levels", 409);
+      await this.rejoin(local, other);
+      local = await this.snapshot();
+      if (
+        other.status.levels.some(
+          (n) => local.levels.includes(n) && !replaces(local, other.status, n),
+        )
+      )
+        throw fail("overlapping_mesh_levels", 409);
+    }
     const configured = await this.call("configure", {
       group_id: group,
       members: ids,
@@ -247,6 +276,49 @@ export class MeshLevelCoordinator {
     rows[0].status = { ...configured, peer_count: entries.length };
     this.members = rows;
     return rows;
+  }
+  async rejoin(local, { status: peer, destination }) {
+    const ids = new Set(
+      local.levels
+        .filter((n) => replaces(peer, local, n))
+        .map((n) => peer.takeovers[n].id),
+    );
+    const transfers = [];
+    for (const id of ids) {
+      const { operation: record } = await this.remote(
+        destination,
+        "/level-policy/status",
+        { id },
+      );
+      if (
+        record?.phase !== "committed" ||
+        record.operation.id !== id ||
+        record.operation.requester !== peer.id ||
+        !record.previous ||
+        record.operation.additions.some(
+          (n) =>
+            !replaces(peer, local, n) ||
+            peer.takeovers[n].id !== id ||
+            peer.takeovers[n].previous !== record.previous[n],
+        )
+      )
+        throw fail("mesh_assignment_changed");
+      transfers.push(record);
+    }
+    for (const { operation, previous } of transfers.sort(
+      (a, b) => a.operation.sequence - b.operation.sequence,
+    )) {
+      await this.call("accept-takeover", {
+        expected_revision: local.revision,
+        membership_revision: local.membership_revision,
+        operation,
+        previous,
+        run: peer.operator_v3.run,
+        counts: peer.operator_v3.counts,
+        digests: peer.operator_v3.digests,
+      });
+      local = await this.snapshot();
+    }
   }
   async view() {
     await this.onboarding.config();
@@ -344,14 +416,22 @@ export class MeshLevelCoordinator {
       }
       const state = await this.snapshot();
       const additions = body.levels.filter(
-        (level) =>
-          state.migration === "candidate" || !state.levels.includes(level),
+        (level) => state.migration === "candidate" || !state.levels.includes(level),
       );
-      if (additions.length && problem) throw problem;
+      if (additions.length && problem) {
+        if (
+          !pairedOperator(state) ||
+          !takeoverOutage(problem) ||
+          !problem.details?.peer ||
+          !this.peers().has(problem.details.peer)
+        )
+          throw problem;
+        const { operation } = await this.call("takeover", body);
+        return { ...(await this.view()), operation };
+      }
       const record = (await this.call("begin", body)).operation;
       const result = await this.finish(record, rows);
-      if (rows.length && result.phase === "committed")
-        await this.reconcile(rows);
+      if (rows.length && result.phase === "committed") await this.reconcile(rows);
       return { ...(await this.view()), operation: result };
     });
   }
@@ -360,7 +440,10 @@ export class MeshLevelCoordinator {
     const conflicts = rows.filter(
       (row) =>
         row.status.id !== local.id &&
-        row.status.levels.some((level) => local.levels.includes(level)),
+        row.status.levels.some(
+          (level) =>
+            local.levels.includes(level) && !replaces(local, row.status, level),
+        ),
     );
     if (conflicts.length) {
       await this.call("hold", { reason: "overlapping_mesh_levels" });
@@ -380,7 +463,7 @@ export class MeshLevelCoordinator {
       try {
         rows = await this.discover();
       } catch (error) {
-        // A partition cannot grant new ownership. Previously valid ownership survives.
+        // Background recovery never claims levels. Takeover requires an operator save.
         if (
           [
             "mesh_membership_changed",
@@ -474,13 +557,33 @@ export class MeshLevelCoordinator {
         ...body,
       });
     if (!level) {
-      if (local.busy && !local.operator_v3.enabled)
-        throw fail("mesh_jobs_active");
-      await send({});
+      if (local.busy && !local.operator_v3.enabled) throw fail("mesh_jobs_active");
+      try {
+        const other = await this.remote(peer, "/level-policy/status", {});
+        if (!other.operator_v3) throw fail("mesh_policy_upgrade_required", 409);
+        if (other.operator_v3.run !== run) throw fail("mesh_operator_mismatch");
+        if (!other.operator_v3.enabled) await send({});
+      } catch (error) {
+        if (!pairedOperator(local) || !takeoverOutage(error)) throw error;
+      }
       return this.call("operator-page", { level, run });
     }
     if (!offset) {
-      const other = await this.remote(peer, "/level-policy/status", {});
+      let other;
+      try {
+        other = await this.remote(peer, "/level-policy/status", {});
+      } catch (error) {
+        const count = local.operator_v3.counts[level];
+        if (
+          !pairedOperator(local) ||
+          !takeoverOutage(error) ||
+          !count ||
+          !local.operator_v3.digests[level]
+        )
+          throw error;
+        // Only pinned coverage can be reused. Save verifies the durable peer grant.
+        return { count, scanned: count };
+      }
       if (!other.operator_v3?.enabled || other.operator_v3.run !== run)
         throw fail("mesh_operator_mismatch");
       if (other.levels.includes(level))
@@ -527,11 +630,7 @@ export class MeshLevelCoordinator {
     if (action === "witness") {
       const destination = this.peers().get(source);
       if (!destination) throw fail("sync_peer_unauthorized", 403);
-      const identity = await this.remote(
-        destination,
-        "/level-policy/status",
-        {},
-      );
+      const identity = await this.remote(destination, "/level-policy/status", {});
       if (identity.id !== body.id) throw fail("mesh_duplicate_server_id", 503);
       return { id: identity.id, boot_id: identity.boot_id };
     }
@@ -541,8 +640,7 @@ export class MeshLevelCoordinator {
     const destination = this.peers().get(source);
     if (!destination) throw fail("sync_peer_unauthorized", 403);
     const remote = await this.remote(destination, "/level-policy/status", {});
-    if (remote.id !== operation.requester)
-      throw fail("sync_peer_unauthorized", 403);
+    if (remote.id !== operation.requester) throw fail("sync_peer_unauthorized", 403);
     if (action === "reserve") await this.discover();
     else {
       const { operation: decision } = await this.remote(
