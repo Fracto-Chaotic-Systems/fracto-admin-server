@@ -165,6 +165,105 @@ async function operatorPair(t) {
   return pair;
 }
 
+async function localPage(node, level) {
+  return node.request("/mesh-levels/prepare", {
+    level,
+    offset: 0,
+    local: true,
+    expected_revision: (await node.read()).revision,
+  });
+}
+
+test("operator adds new levels while busy with an older peer and publishes after restart", async (t) => {
+  const { A, B, fixture } = await operatorPair(t);
+  A.control.outage = Object.assign(Error("old peer"), {
+    code: "mesh_policy_upgrade_required",
+    status: 404,
+  });
+  await A.coordinator.tick();
+  assert.deepEqual((await A.read()).effective_levels, [3, 4, 5, 6, 7]);
+  A.control.busy = true;
+  for (const n of [0, 8, 9]) assert.equal((await localPage(A, n)).status, 200);
+  const levels = [3, 4, 5, 6, 7, 8, 9];
+  const saved = await committed(await A.save(levels, { local: true }));
+  assert.deepEqual(saved.local.effective_levels, levels);
+  assert.equal(saved.operation.delivered, false);
+  assert.equal((await A.save([...levels, 10], { local: true })).status, 409);
+  assert.equal((await A.save([8], { local: true })).status, 409);
+  assert.equal((await B.read()).operator_v3.counts[8], undefined);
+  A.control.busy = false;
+  await fixture.request("reopen", { id: "A" });
+  await A.coordinator.tick();
+  assert.deepEqual((await A.read()).effective_levels, levels);
+  A.control.outage = null;
+  A.control.dropDecision = true;
+  await A.coordinator.tick();
+  assert.equal((await B.read()).operator_v3.counts[8], 1);
+  A.control.dropDecision = false;
+  await A.coordinator.tick();
+  for (const n of [8, 9])
+    assert(
+      await fixture.request("claim", {
+        id: "B",
+        level: n,
+        owner: saved.local.id,
+      }),
+    );
+  assert.equal(
+    (
+      await A.local("", {
+        action: "operation",
+        id: saved.operation.operation.id,
+      })
+    ).operation.delivered,
+    true,
+  );
+});
+
+test("the receiver can enable itself and assign a new level without contacting the owner", async (t) => {
+  const { A, B, fixture } = await operatorPair(t);
+  let attempts = 0;
+  const network = B.coordinator.remote;
+  B.coordinator.remote = async () => {
+    attempts++;
+    throw Error("offline");
+  };
+  for (const n of [0, 10]) assert.equal((await localPage(B, n)).status, 200);
+  const saved = await committed(await B.save([10], { local: true }));
+  assert.deepEqual(saved.local.effective_levels, [10]);
+  assert.equal(attempts, 0);
+  B.coordinator.remote = network;
+  await B.coordinator.tick();
+  assert(
+    await fixture.request("claim", {
+      id: "A",
+      level: 10,
+      owner: saved.local.id,
+    }),
+  );
+  assert.deepEqual((await A.read()).levels, [3, 4, 5, 6, 7]);
+});
+
+test("local operator combines a known takeover and fresh coverage while the peer is offline", async (t) => {
+  const { A, B, fixture } = await operatorPair(t);
+  await A.prepare(0);
+  await B.prepare(8);
+  await committed(await B.save([8]));
+  A.control.offline = true;
+  await localPage(A, 9);
+  const levels = [3, 4, 5, 6, 7, 8, 9];
+  const saved = await committed(await A.save(levels, { local: true }));
+  assert.deepEqual(saved.local.effective_levels, levels);
+  A.control.offline = false;
+  await B.coordinator.tick();
+  await A.coordinator.tick();
+  assert.deepEqual((await B.read()).effective_levels, []);
+  for (const level of [8, 9])
+    assert(
+      await fixture.request("claim", { id: "B", level, owner: saved.local.id }),
+    );
+});
+
 test("admin save enables a paused receiver and prepares level 8 before assigning it", async (t) => {
   const { A, B } = await operatorPair(t);
   assert.equal((await B.read()).operator_v3.enabled, false);
