@@ -401,7 +401,7 @@ export class MeshLevelCoordinator {
         const result = await send({
           level,
           offset,
-          rows: page.rows,
+          ...(page.indexed ? { indexed: true } : { rows: page.rows }),
           count: page.count,
         });
         if (
@@ -726,12 +726,12 @@ export class MeshLevelCoordinator {
           scanned: local.operator_v3.counts[level],
         };
     }
-    const { rows, count, scanned } = await this.call("operator-page", {
+    const { rows, count, scanned, indexed } = await this.call("operator-page", {
       run,
       level,
       offset,
     });
-    const result = await send({ rows, count });
+    const result = await send(indexed ? { indexed: true, count } : { rows, count });
     if (result.scanned !== scanned || result.count !== count)
       throw fail("mesh_operator_mismatch");
     return { count, scanned };
@@ -740,13 +740,14 @@ export class MeshLevelCoordinator {
     if (action === "operator-page") {
       if (!this.peers().has(source) || this.peers().size !== 1)
         throw fail("sync_peer_unauthorized", 403);
-      const { level, run, offset, rows, count } = body;
+      const { level, run, offset, rows, count, indexed } = body;
       return this.call(action, {
         level,
         run,
         offset,
         rows,
         count,
+        ...(indexed === true && { indexed }),
         receive: true,
       });
     }

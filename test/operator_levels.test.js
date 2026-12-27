@@ -44,3 +44,23 @@ test("operator exchanges bounded source pages only with the enrolled peer", asyn
   assert.equal(pages.length, 1);
   assert.equal(pages[0].run, "a");
 });
+
+test("local operator publishes one index descriptor without paging numerical sources", async () => {
+  const sent = [];
+  const local = {operator_v3:{run:"r",counts:{16:20000000},digests:{}}};
+  const control = new MeshLevelCoordinator({
+    peers: () => new Map([["peer","server"]]),
+    local: async (_,b) => {
+      assert.equal(b.offset,0);
+      return {indexed:true,count:20000000,scanned:20000000};
+    },
+    remote: async (_,path,b) => {
+      if (path.endsWith("/reserve")) return {granted:true,member:"peer"};
+      sent.push(b);
+      return {count:b.count,scanned:b.count};
+    },
+  });
+  await control.publishOperator(local,{destination:"server",status:{id:"peer",
+    operator_v3:{enabled:true,run:"r",counts:{}}}}, {additions:[16]});
+  assert.deepEqual(sent,[{level:16,run:"r",offset:0,indexed:true,count:20000000}]);
+});
