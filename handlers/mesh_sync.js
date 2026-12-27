@@ -168,7 +168,11 @@ export function create_mesh_peer_router({
     router.post(
       path,
       authorizeReplica,
-      express.json({ limit: action === "receive" ? LIMIT : "16kb" }),
+      // 64 window identities plus the v3 flight envelope exceed 16 KiB.
+      express.json({
+        limit:
+          action === "receive" ? LIMIT : action === "check" ? "64kb" : "16kb",
+      }),
       safe(async (req, res) =>
         res.json(
           await local(path, { ...req.body, peer: await sourceKey(req) }),

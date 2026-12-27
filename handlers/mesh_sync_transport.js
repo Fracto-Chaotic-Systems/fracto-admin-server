@@ -99,13 +99,16 @@ export async function mesh_request(
         body: payload,
         redirect: "error",
         signal: AbortSignal.timeout(
-          pathname.endsWith("/replication/identify")
-            ? 4000
-            : pathname.endsWith("/level-policy/status")
-              ? 5000
-              : replication || policy || (paged && !file)
-                ? 30000
-                : 240000,
+          // Concurrent eight-file writes share the receiver's inventory queue.
+          pathname.endsWith("/replication/receive")
+            ? 90000
+            : pathname.endsWith("/replication/identify")
+              ? 4000
+              : pathname.endsWith("/level-policy/status")
+                ? 5000
+                : replication || policy || (paged && !file)
+                  ? 30000
+                  : 240000,
         ),
       });
       let size = 0;

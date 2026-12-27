@@ -1,3 +1,4 @@
+import { MESH_BATCH_FILES } from "@fracto/sdk/terrain/SyncProtocol.js";
 import {
   replication_candidates,
   replication_peers,
@@ -20,6 +21,35 @@ function outcomes(records, response, allowed) {
   });
 }
 
+// Older peers accept eight-file offers and 16 KiB audit requests. Split only
+// read-only probes on 413. A failed half invalidates the entire page.
+async function probe(remote, destination, path, identity, records, allowed) {
+  try {
+    const response = await remote(destination, path, { identity, records });
+    return outcomes(records, response, allowed);
+  } catch (error) {
+    if (error.status !== 413 || records.length <= MESH_BATCH_FILES) throw error;
+    const mid = Math.ceil(records.length / 2);
+    const left = await probe(
+      remote,
+      destination,
+      path,
+      identity,
+      records.slice(0, mid),
+      allowed,
+    );
+    const right = await probe(
+      remote,
+      destination,
+      path,
+      identity,
+      records.slice(mid),
+      allowed,
+    );
+    return left.concat(right);
+  }
+}
+
 // A lease belongs only to the local admin. The peer sees checksums and
 // validated bytes, never private queue credentials or destination addresses.
 export async function replicate_batch(
@@ -27,12 +57,14 @@ export async function replicate_batch(
   destination,
   local = local_mesh_request,
   remote = peer_mesh_request,
+  onBacklog,
 ) {
   const {
     records,
     lease,
     identity,
     audit,
+    more,
     parallel = 1,
     retry = 60,
   } = await local("/replication/claim", {
@@ -42,16 +74,14 @@ export async function replicate_batch(
   if (audit) {
     let checked = null;
     try {
-      const response = await remote(destination, "/replication/check", {
+      checked = await probe(
+        remote,
+        destination,
+        "/replication/check",
         identity,
-        records: audit.records,
-      });
-      checked = outcomes(audit.records, response, [
-        "missing",
-        "duplicate",
-        "conflict",
-        "retry",
-      ]);
+        audit.records,
+        ["missing", "duplicate", "conflict", "retry"],
+      );
     } catch {
       // An older or unavailable peer must not stop normal delivery.
       // Failed checks retry the same page on the owner's schedule.
@@ -64,6 +94,7 @@ export async function replicate_batch(
     return 0;
   }
   if (!records.length) return 0;
+  if (more) onBacklog?.();
   let receipt;
   let results = records.map((r) => ({
     code: r.short_code,
@@ -71,16 +102,14 @@ export async function replicate_batch(
     status: "retry",
   }));
   try {
-    const offer = await remote(destination, "/replication/offer", {
+    const statuses = await probe(
+      remote,
+      destination,
+      "/replication/offer",
       identity,
       records,
-    });
-    const statuses = outcomes(records, offer, [
-      "missing",
-      "duplicate",
-      "conflict",
-      "retry",
-    ]);
+      ["missing", "duplicate", "conflict", "retry"],
+    );
     const missing = records.filter((r, i) => statuses[i].status === "missing");
     results = statuses.map((r) =>
       r.status === "missing" ? { ...r, status: "retry" } : r,
@@ -153,42 +182,65 @@ export function start_replication(
     throw Error("FRACTO_MESH_ACTIVE_PEERS must be 1 or 2");
   const destinations = [...peers],
     cooldown = new Map(),
-    active = new Set(),
+    active = new Map(),
+    backlog = new Set(),
+    blocked = new Map(),
     delayed_peers = new Set(),
     next = new Map();
-  let cursor = 0;
+  let cursor = 0,
+    running = 0;
   const tick = () => {
-    for (let i = 0; i < destinations.length && active.size < limit; i++) {
-      const [peer, destination] = destinations[cursor];
-      cursor = (cursor + 1) % destinations.length;
-      if (active.has(peer) || next.get(peer) > Date.now()) continue;
-      active.add(peer);
-      const started = Date.now();
-      run(peer, destination)
-        .then((count) => {
-          // Idle/partial polls do not prove that a failed peer recovered.
-          if (count > 0) delayed_peers.delete(peer);
-          const now = Date.now();
-          // Empty polls after a burst taper off. Cold peers stay at 2s.
-          const previous = cooldown.get(peer);
-          const delay =
-            count === null
-              ? 2000
-              : count > 0
-                ? Math.min(2000, Math.max(0, now - started - 500))
-                : Math.min(2000, Math.max(250, (previous ?? 2000) * 2));
-          cooldown.set(peer, delay);
-          next.set(peer, now + delay);
-        })
-        .catch((error) => {
-          cooldown.delete(peer);
-          next.set(peer, Date.now() + 1000 * (error.retry ?? 60));
-          const first_delay = delayed_peers.size === 0;
-          delayed_peers.add(peer);
-          if (first_delay)
-            console.warn("Mesh replication delayed. A retry is scheduled.");
-        })
-        .finally(() => active.delete(peer));
+    // First give each ready peer a turn. Use spare capacity only when a
+    // claim found another eligible row beyond its lease.
+    for (const extra of [false, true]) {
+      for (let i = 0; i < destinations.length && running < limit; i++) {
+        const [peer, destination] = destinations[cursor];
+        cursor = (cursor + 1) % destinations.length;
+        const lanes = active.get(peer) ?? 0;
+        if (extra ? lanes !== 1 || !backlog.has(peer) : lanes !== 0) continue;
+        if (next.get(peer) > Date.now() || blocked.get(peer) > Date.now())
+          continue;
+        backlog.delete(peer);
+        active.set(peer, lanes + 1);
+        running++;
+        run(peer, destination, undefined, undefined, () => backlog.add(peer))
+          .then((count) => {
+            // Idle/partial polls do not prove that a failed peer recovered.
+            const now = Date.now();
+            // A late success on the other lane cannot cancel retry backoff.
+            if (blocked.get(peer) > now) return;
+            if (count > 0) delayed_peers.delete(peer);
+            if (count === null) blocked.set(peer, now + 2000);
+            // Empty polls after a burst taper off. Cold peers stay at 2s.
+            const previous = cooldown.get(peer);
+            const delay =
+              count === null
+                ? 2000
+                : count > 0
+                  ? 0
+                  : Math.min(2000, Math.max(250, (previous ?? 2000) * 2));
+            cooldown.set(peer, delay);
+            next.set(peer, now + delay);
+          })
+          .catch((error) => {
+            cooldown.delete(peer);
+            blocked.set(
+              peer,
+              Math.max(
+                blocked.get(peer) ?? 0,
+                Date.now() + 1000 * (error.retry ?? 60),
+              ),
+            );
+            const first_delay = delayed_peers.size === 0;
+            delayed_peers.add(peer);
+            if (first_delay)
+              console.warn("Mesh replication delayed. A retry is scheduled.");
+          })
+          .finally(() => {
+            running--;
+            active.set(peer, active.get(peer) - 1);
+          });
+      }
     }
   };
   const timer = setInterval(tick, 50);

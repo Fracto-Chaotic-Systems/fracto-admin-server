@@ -55,7 +55,7 @@ test("the background sender limits concurrency and rotates to waiting peers", as
   pending.get("b")();
   pending.get("c")();
 });
-test("adaptive sender drains, cools idle queues and backs off under pressure", async (t) => {
+test("successful slow batches drain immediately while idle and failed polls still back off", async (t) => {
   let tick,
     now = 0;
   t.mock.method(globalThis, "setInterval", (fn) => {
@@ -95,13 +95,13 @@ test("adaptive sender drains, cools idle queues and backs off under pressure", a
     1,
   );
   for (const time of [
-    0, 50, 299, 300, 799, 800, 2099, 2100, 4099, 4100, 9099, 9100, 11099, 11100,
+    0, 50, 299, 300, 799, 800, 1750, 3749, 3750, 8749, 8750, 10749, 10750,
   ]) {
     now = time;
     tick();
     await new Promise((resolve) => setImmediate(resolve));
   }
-  assert.deepEqual(calls, [0, 50, 300, 800, 2100, 4100, 9100, 11100]);
+  assert.deepEqual(calls, [0, 50, 300, 800, 1750, 3750, 8750, 10750]);
 });
 
 test("replication delay warns once until all failed peers acknowledge delivery, without stopping retries", async (t) => {
@@ -496,4 +496,219 @@ test("flight polls only its paired destination even with a shared lab token", ()
   assert.deepEqual([...deliveryPeers(env).keys()], [peer, other]);
   env.FRACTO_MESH_FLIGHT_MEMBER = "local";
   assert.deepEqual([...deliveryPeers(env).keys()], [peer]);
+});
+
+test("one peer can fill two sender slots and a late success never cancels failure backoff", async (t) => {
+  let now = 0,
+    tick;
+  t.mock.method(globalThis, "setInterval", (fn) => {
+    tick = fn;
+    return { unref() {} };
+  });
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(console, "warn", () => {});
+  const calls = [];
+  const step = async (time) => {
+    now = time;
+    tick();
+    await new Promise((r) => setImmediate(r));
+  };
+  start_replication(
+    new Map([["peer", {}]]),
+    (peer, destination, local, remote, more) =>
+      new Promise((resolve, reject) => calls.push({ more, resolve, reject })),
+    2,
+  );
+  await step(0);
+  await step(50);
+  assert.equal(calls.length, 1);
+  calls[0].more();
+  await step(100);
+  calls[1].more();
+  await step(150);
+  assert.equal(calls.length, 2);
+  calls[1].reject(Object.assign(Error("offline"), { retry: 5 }));
+  await new Promise((r) => setImmediate(r));
+  calls[0].resolve(16);
+  await new Promise((r) => setImmediate(r));
+  await step(5149);
+  assert.equal(calls.length, 2);
+  await step(5150);
+  assert.equal(calls.length, 3);
+  calls[2].resolve(0);
+});
+
+function recordsForReplication(count) {
+  return Array.from({ length: count }, (_, i) => ({
+    short_code: i.toString(4).padStart(10, "0"),
+    neighbor_mask: 16777215,
+    window_sha256: "a".repeat(64),
+    sha256: "b".repeat(64),
+    bytes: 250000,
+    status: "ready",
+  }));
+}
+function mockOutcomes(records, status) {
+  return {
+    results: records.map(({ short_code: code, sha256 }) => ({
+      code,
+      sha256,
+      status,
+    })),
+  };
+}
+test("operator sender announces backlog, splits old peer offers and sends two eight-file writes", async () => {
+  const records = recordsForReplication(16);
+  let signalled = 0,
+    finished;
+  const offers = [],
+    writes = [];
+  const local = async (path, body) => {
+    if (path.endsWith("/claim"))
+      return { identity: {}, records, more: true, lease: "a", parallel: 2 };
+    if (path.endsWith("/read"))
+      return { files: body.records.map((record) => ({ record })) };
+    finished = body;
+    return { count: body.results.length };
+  };
+  const remote = async (_, path, body) => {
+    assert.equal(signalled, 1);
+    if (path.endsWith("/offer")) {
+      offers.push(body.records.length);
+      if (body.records.length > 8)
+        throw Object.assign(Error("legacy"), { status: 413 });
+      return mockOutcomes(body.records, "missing");
+    }
+    writes.push(body.files.length);
+    return mockOutcomes(
+      body.files.map((f) => f.record),
+      "stored",
+    );
+  };
+  assert.equal(
+    await replicate_batch("peer", {}, local, remote, () => signalled++),
+    16,
+  );
+  assert.deepEqual(offers, [16, 8, 8]);
+  assert.deepEqual(writes, [8, 8]);
+  assert.deepEqual(finished.results, mockOutcomes(records, "stored").results);
+});
+
+test("a 64-record v3 check passes the authenticated HTTP route above 16 KiB", async (t) => {
+  const token = "x".repeat(32);
+  const app = express();
+  const records = recordsForReplication(64);
+  const identity = {
+    profile: { version: 3 },
+    flight: { release: "a".repeat(64), binding: "b".repeat(64) },
+    source_generation: "s".repeat(32),
+    namespace: "n".repeat(32),
+    transfer_modes: ["batch-v1", "validated-peer-v3", "group-commit-v1"],
+  };
+  // Long indexed levels add up to 24 digits per record.
+  for (const r of records) r.short_code = r.short_code.padStart(24, "0");
+  assert.ok(Buffer.byteLength(JSON.stringify({ identity, records })) > 16384);
+  let calls = 0;
+  app.use(
+    "/mesh-sync/peer",
+    create_mesh_peer_router({
+      peers: () => new Map(),
+      replicationPeers: new Map([["peer", { token }]]),
+      local: async (route, body) => {
+        calls++;
+        assert.equal(route, "/replication/check");
+        assert.equal(body.peer, "peer");
+        assert.deepEqual(body.records, records);
+        return mockOutcomes(records, "duplicate");
+      },
+    }),
+  );
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  await once(server, "listening");
+  const destination = {
+    endpoint: "http://127.0.0.1:" + server.address().port,
+    token,
+  };
+  const answer = await peer_mesh_request(destination, "/replication/check", {
+    identity,
+    records,
+  });
+  assert.equal(calls, 1);
+  assert.equal(answer.results.length, 64);
+});
+
+test("old peer check limits split a page in order and a failed half retries the whole page", async () => {
+  const records = recordsForReplication(64);
+  for (const fail of [false, true]) {
+    const sizes = [];
+    let finished;
+    const local = async (path, body) => {
+      if (path.endsWith("/claim"))
+        return { identity: {}, audit: { lease: "page", records } };
+      assert.equal(path, "/replication/checked");
+      finished = body;
+    };
+    const remote = async (_, path, body) => {
+      sizes.push(body.records.length);
+      if (body.records.length > 32)
+        throw Object.assign(Error("too large"), { status: 413 });
+      if (fail && sizes.length === 3) throw Error("offline");
+      return mockOutcomes(body.records, "duplicate");
+    };
+    assert.equal(await replicate_batch("peer", {}, local, remote), 0);
+    assert.deepEqual(sizes, [64, 32, 32]);
+    assert.equal(finished.lease, "page");
+    assert.deepEqual(
+      finished.results,
+      fail ? null : mockOutcomes(records, "duplicate").results,
+    );
+  }
+});
+
+test("an interrupted half batch acknowledges its successful sibling only", async () => {
+  const records = recordsForReplication(16);
+  let results;
+  const local = async (path, body) => {
+    if (path.endsWith("/claim"))
+      return { identity: {}, records, lease: "pair", parallel: 2 };
+    if (path.endsWith("/read"))
+      return { files: records.map((record) => ({ record })) };
+    results = body.results;
+    return { count: results.length };
+  };
+  const remote = async (_, path, body) => {
+    if (path.endsWith("/offer")) return mockOutcomes(records, "missing");
+    if (body.files[0].record === records[0]) throw Error("timeout");
+    return mockOutcomes(
+      body.files.map((f) => f.record),
+      "stored",
+    );
+  };
+  await assert.rejects(replicate_batch("peer", {}, local, remote), /timeout/);
+  assert.deepEqual(
+    results.map((r) => r.status),
+    [...Array(8).fill("retry"), ...Array(8).fill("stored")],
+  );
+});
+
+test("only replication writes get extra time for concurrent file publication", async (t) => {
+  const timeouts = [];
+  t.mock.method(AbortSignal, "timeout", (ms) => {
+    timeouts.push(ms);
+    return new AbortController().signal;
+  });
+  for (const action of ["offer", "receive", "check", "finish"])
+    await mesh_request(
+      "http://localhost/replication/" + action,
+      {},
+      {},
+      {
+        fetcher: async () => Response.json({}),
+      },
+    );
+  assert.deepEqual(timeouts, [30000, 90000, 30000, 30000]);
 });
