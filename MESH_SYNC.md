@@ -254,14 +254,17 @@ review. The rate uses acknowledged compressed bytes over the last minute.
 The adaptive sender in `handlers/mesh_replication.js` checks scheduling
 deadlines every 50 ms. It polls idle queues every two seconds. A fully
 acknowledged batch of stored or duplicate files qualifies for another claim
-on the next tick. For transfers over 500 ms it waits the excess duration,
-capped at two seconds. Empty polls after activity back off from 250 ms up to
-two seconds. Conflicts, retry outcomes and incomplete lease acknowledgements
-restore the two-second interval. Transport errors use the peer retry delay.
+on the next tick, subject to a per-peer start interval when a busy producer
+reports a backlog. The optional `pace_ms` spaces claim starts by at most ten
+seconds and allows slower transfers to overlap. Empty polls after activity
+back off from 250 ms to two seconds. Partial acknowledgements restore the
+two-second interval. Consecutive transport failures double the peer retry
+delay up to five minutes, respecting longer configured delays. A fully
+acknowledged nonempty batch clears the failure count.
 
 Set `FRACTO_MESH_ACTIVE_PEERS` to 1 or 2 (default 2) on the admin server
 to limit simultaneous destinations. The scheduler rotates through eligible peers
-with one active batch per peer and at most two active peers. Each batch
+and gives a backlogged peer a second lane when capacity remains. Each batch
 uses one or two concurrent file requests. The default retry delay is 60
 seconds. Repeated attempts for a tile back off up to 16 times that delay or
 one hour, whichever is sooner. The offer, receive, check, status and identify routes under

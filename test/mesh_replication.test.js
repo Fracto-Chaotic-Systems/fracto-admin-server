@@ -538,6 +538,32 @@ test("one peer can fill two sender slots and a late success never cancels failur
   calls[2].resolve(0);
 });
 
+test("catch-up respects measured start intervals and doubles offline backoff until recovery", async (t) => {
+  let now = 0, tick;
+  t.mock.method(globalThis, "setInterval", (fn) => {
+    tick = fn;
+    return { unref() {} };
+  });
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(console, "warn", () => {});
+  const calls = [];
+  start_replication(new Map([["peer", {}]]), async (peer, destination, local, remote, more) => {
+    calls.push(now);
+    if (calls.length === 1) more(3000);
+    if ([2, 3, 5].includes(calls.length))
+      throw Object.assign(Error("offline"), { retry: 5 });
+    return 16;
+  }, 2);
+  const step = async (time) => {
+    now = time;
+    tick();
+    await new Promise((r) => setImmediate(r));
+  };
+  for (const n of [0, 50, 2999, 3000, 7999, 8000, 17999, 18000, 18050, 23049, 23050])
+    await step(n);
+  assert.deepEqual(calls, [0, 3000, 8000, 18000, 18050, 23050]);
+});
+
 function recordsForReplication(count) {
   return Array.from({ length: count }, (_, i) => ({
     short_code: i.toString(4).padStart(10, "0"),
@@ -565,7 +591,7 @@ test("operator sender announces backlog, splits old peer offers and sends two ei
     writes = [];
   const local = async (path, body) => {
     if (path.endsWith("/claim"))
-      return { identity: {}, records, more: true, lease: "a", parallel: 2 };
+      return { identity: {}, records, more: true, lease: "a", parallel: 2, pace_ms: 4200 };
     if (path.endsWith("/read"))
       return { files: body.records.map((record) => ({ record })) };
     finished = body;
@@ -586,7 +612,10 @@ test("operator sender announces backlog, splits old peer offers and sends two ei
     );
   };
   assert.equal(
-    await replicate_batch("peer", {}, local, remote, () => signalled++),
+    await replicate_batch("peer", {}, local, remote, (pace) => {
+      assert.equal(pace, 4200);
+      signalled++;
+    }),
     16,
   );
   assert.deepEqual(offers, [16, 8, 8]);

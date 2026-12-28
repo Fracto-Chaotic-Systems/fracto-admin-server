@@ -65,6 +65,7 @@ export async function replicate_batch(
     identity,
     audit,
     more,
+    pace_ms,
     parallel = 1,
     retry = 60,
   } = await local("/replication/claim", {
@@ -94,7 +95,7 @@ export async function replicate_batch(
     return 0;
   }
   if (!records.length) return 0;
-  if (more) onBacklog?.();
+  if (more) onBacklog?.(pace_ms);
   let receipt;
   let results = records.map((r) => ({
     code: r.short_code,
@@ -185,6 +186,8 @@ export function start_replication(
     active = new Map(),
     backlog = new Set(),
     blocked = new Map(),
+    pacedUntil = new Map(),
+    failures = new Map(),
     delayed_peers = new Set(),
     next = new Map();
   let cursor = 0,
@@ -198,18 +201,28 @@ export function start_replication(
         cursor = (cursor + 1) % destinations.length;
         const lanes = active.get(peer) ?? 0;
         if (extra ? lanes !== 1 || !backlog.has(peer) : lanes !== 0) continue;
-        if (next.get(peer) > Date.now() || blocked.get(peer) > Date.now())
+        if (next.get(peer) > Date.now() || blocked.get(peer) > Date.now() ||
+            pacedUntil.get(peer) > Date.now())
           continue;
         backlog.delete(peer);
         active.set(peer, lanes + 1);
         running++;
-        run(peer, destination, undefined, undefined, () => backlog.add(peer))
+        const started = Date.now();
+        run(peer, destination, undefined, undefined, (interval) => {
+          backlog.add(peer);
+          // Space claim starts, not completions. Slow transfers can overlap.
+          if (Number.isSafeInteger(interval) && interval > 0 && interval <= 10000)
+            pacedUntil.set(peer, Math.max(pacedUntil.get(peer) ?? 0, started + interval));
+        })
           .then((count) => {
             // Idle/partial polls do not prove that a failed peer recovered.
             const now = Date.now();
             // A late success on the other lane cannot cancel retry backoff.
             if (blocked.get(peer) > now) return;
-            if (count > 0) delayed_peers.delete(peer);
+            if (count > 0) {
+              delayed_peers.delete(peer);
+              failures.delete(peer);
+            }
             if (count === null) blocked.set(peer, now + 2000);
             // Empty polls after a burst taper off. Cold peers stay at 2s.
             const previous = cooldown.get(peer);
@@ -224,13 +237,14 @@ export function start_replication(
           })
           .catch((error) => {
             cooldown.delete(peer);
-            blocked.set(
-              peer,
-              Math.max(
-                blocked.get(peer) ?? 0,
-                Date.now() + 1000 * (error.retry ?? 60),
-              ),
-            );
+            const now = Date.now();
+            // Two simultaneous failures count as one offline interval.
+            if (!(blocked.get(peer) > now)) {
+              const streak = failures.get(peer) ?? 0;
+              const base = 1000 * (error.retry ?? 60);
+              failures.set(peer, Math.min(5, streak + 1));
+              blocked.set(peer, now + Math.max(base, Math.min(300000, base * 2 ** streak)));
+            }
             const first_delay = delayed_peers.size === 0;
             delayed_peers.add(peer);
             if (first_delay)
