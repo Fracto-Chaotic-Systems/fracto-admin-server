@@ -70,3 +70,7 @@ only for unsupported newer routes. Fresh destination-bound proofs remain require
 authentication failures and invalid proofs never select the compatibility path.
 
 Ownership discovery checks reachable identities and overlaps before handling unavailable peers. Transport outages may recover only unchanged durable committed levels; invalid protocol/authentication responses cannot trigger that recovery. Peer and membership changes still require the complete grant set.
+
+## T1–T4 operator mesh production
+
+Mesh replication negotiates binary frames on each offer. Both the owner and the peer must support them. Older peers use JSON and base64. The authenticated receive route accepts bounded raw frames. The sender reports offer, transfer and batch timings with the local finish request.

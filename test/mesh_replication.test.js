@@ -741,3 +741,69 @@ test("only replication writes get extra time for concurrent file publication", a
     );
   assert.deepEqual(timeouts, [30000, 90000, 30000, 30000]);
 });
+
+
+import { REPLICA_TYPE, encodeReplica, decodeReplica } from "@fracto/sdk/terrain/ReplicaFrames.js";
+
+test("T4 negotiates binary only with two capable endpoints and transports opaque bytes", async () => {
+  const data = Buffer.from([0,128,255,33]);
+  const records = recordsForReplication(1).map(r=>({...r,bytes:data.length}));
+  const files = [{record:records[0],data}];
+  const url="http://localhost/internal/mesh-sync/replication/";
+  for (const binary of [true,false]) {
+    let sent=false;
+    const local=async (path,body)=>{
+      if(path.endsWith("/claim")) return {identity:{},lease:"l",records,binaryAvailable:true};
+      if(path.endsWith("/read")){
+        assert.equal(!!body.binary,binary);
+        if (!binary) return {files:[{record:records[0],data:data.toString("base64")}]};
+        return mesh_request(url+"read",body,{},{
+          fetcher:async()=>new Response(encodeReplica({files}),{headers:{"content-type":REPLICA_TYPE}})
+        });
+      }
+      assert.equal(body.results[0].status,"stored");
+      assert.ok(body.timings.replica_offer_ms >= 0);
+      assert.ok(body.timings.replica_batch_ms >= body.timings.replica_transfer_ms);
+      return {count:1};
+    };
+    const remote=async (_,path,body)=>{
+      if(path.endsWith("/offer"))return {...mockOutcomes(records,"missing"),binary};
+      return mesh_request(url+"receive",body,{},{
+        fetcher:async (_,req)=>{
+          assert.equal(req.headers["content-type"],binary?REPLICA_TYPE:"application/json");
+          const packet=binary?decodeReplica(req.body):JSON.parse(req.body);
+          assert.deepEqual(packet.files[0].data,binary?data:data.toString("base64"));
+          sent=true;
+          return Response.json(mockOutcomes(records,"stored"));
+        }
+      });
+    };
+    assert.equal(await replicate_batch("peer",{},local,remote),1);
+    assert.equal(sent,true);
+  }
+});
+
+
+test("T4 authenticated peer router forwards binary frames without JSON conversion", async t => {
+  const token = "x".repeat(32);
+  const data = Buffer.from([0,128,255,33]);
+  const record = {...recordsForReplication(1)[0], bytes:data.length};
+  const app = express();
+  app.use("/mesh-sync/peer",create_mesh_peer_router({
+    peers: () => new Map(),
+    replicationPeers: new Map([["peer",{token}]]),
+    local: async (route,body) => {
+      assert.equal(route,"/replication/receive");
+      assert.equal(body.peer,"peer");
+      assert.deepEqual(body.files,[{record,data}]);
+      return mockOutcomes([record],"stored");
+    },
+  }));
+  const server = app.listen(0,"127.0.0.1");
+  t.after(()=>{server.closeAllConnections(); server.close();});
+  await once(server,"listening");
+  const result = await peer_mesh_request({
+    endpoint:"http://127.0.0.1:"+server.address().port,token
+  },"/replication/receive",{identity:{},files:[{record,data}]});
+  assert.equal(result.results[0].status,"stored");
+});

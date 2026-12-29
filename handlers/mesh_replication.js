@@ -23,9 +23,10 @@ function outcomes(records, response, allowed) {
 
 // Older peers accept eight-file offers and 16 KiB audit requests. Split only
 // read-only probes on 413. A failed half invalidates the entire page.
-async function probe(remote, destination, path, identity, records, allowed) {
+async function probe(remote, destination, path, identity, records, allowed, negotiate) {
   try {
     const response = await remote(destination, path, { identity, records });
+    negotiate?.(response.binary === true);
     return outcomes(records, response, allowed);
   } catch (error) {
     if (error.status !== 413 || records.length <= MESH_BATCH_FILES) throw error;
@@ -66,6 +67,7 @@ export async function replicate_batch(
     audit,
     more,
     pace_ms,
+    binaryAvailable,
     parallel = 1,
     retry = 60,
   } = await local("/replication/claim", {
@@ -96,6 +98,7 @@ export async function replicate_batch(
   }
   if (!records.length) return 0;
   if (more) onBacklog?.(pace_ms);
+  const timings = {}, started = performance.now();
   let receipt;
   let results = records.map((r) => ({
     code: r.short_code,
@@ -103,6 +106,7 @@ export async function replicate_batch(
     status: "retry",
   }));
   try {
+    let binary = false;
     const statuses = await probe(
       remote,
       destination,
@@ -110,7 +114,9 @@ export async function replicate_batch(
       identity,
       records,
       ["missing", "duplicate", "conflict", "retry"],
+      supported => { binary = supported && binaryAvailable === true; },
     );
+    timings.replica_offer_ms = performance.now() - started;
     const missing = records.filter((r, i) => statuses[i].status === "missing");
     results = statuses.map((r) =>
       r.status === "missing" ? { ...r, status: "retry" } : r,
@@ -120,6 +126,7 @@ export async function replicate_batch(
         peer,
         lease,
         records: missing,
+        ...(binary && { binary }),
       });
       if (files.length) {
         const groups =
@@ -129,6 +136,7 @@ export async function replicate_batch(
                 files.slice(Math.ceil(files.length / 2)),
               ]
             : [files];
+        const transferring = performance.now();
         const responses = await Promise.allSettled(
           groups.map(async (group) => {
             const received = await remote(destination, "/replication/receive", {
@@ -148,6 +156,7 @@ export async function replicate_batch(
             );
           }),
         );
+        timings.replica_transfer_ms = performance.now() - transferring;
         const failed = responses.find((r) => r.status === "rejected");
         if (failed) throw failed.reason;
       }
@@ -155,7 +164,10 @@ export async function replicate_batch(
   } catch (error) {
     throw Object.assign(error, { retry });
   } finally {
-    receipt = await local("/replication/finish", { peer, lease, results });
+    timings.replica_batch_ms = performance.now() - started;
+    receipt = await local("/replication/finish", {
+      peer, lease, results, ...(binaryAvailable && { timings }),
+    });
   }
   // Only fully acknowledged batches qualify for immediate continuation.
   if (

@@ -1,3 +1,4 @@
+import { REPLICA_TYPE, decodeReplica } from "@fracto/sdk/terrain/ReplicaFrames.js";
 import {
   check_mesh_record,
   WINDOW_SYNC_VERSION,
@@ -168,6 +169,9 @@ export function create_mesh_peer_router({
     router.post(
       path,
       authorizeReplica,
+      ...(action === "receive" ? [express.raw({
+        type: REPLICA_TYPE, limit: "17mb", inflate: false,
+      })] : []),
       // 64 window identities plus the v3 flight envelope exceed 16 KiB.
       express.json({
         limit:
@@ -175,7 +179,10 @@ export function create_mesh_peer_router({
       }),
       safe(async (req, res) =>
         res.json(
-          await local(path, { ...req.body, peer: await sourceKey(req) }),
+          await local(path, {
+            ...(Buffer.isBuffer(req.body) ? decodeReplica(req.body) : req.body),
+            peer: await sourceKey(req),
+          }),
         ),
       ),
     );

@@ -1,3 +1,4 @@
+import { REPLICA_TYPE, encodeReplica, decodeReplica } from "@fracto/sdk/terrain/ReplicaFrames.js";
 import { telemetry_fetch as fetch } from "@fracto/sdk/utils/TelemetryFetch.js";
 import { uuid } from "@fracto/sdk/utils/TelemetryContract.js";
 const fail = (code, status) => Object.assign(Error(code), { code, status });
@@ -82,7 +83,9 @@ export async function mesh_request(
       pathname,
     ) ||
     (paged && /\/(read|write|prepare)\/[0-3]{2,34}$/.test(pathname));
-  const payload = JSON.stringify(body),
+  const binary = pathname.endsWith("/replication/receive") &&
+    Array.isArray(body.files) && body.files.length && body.files.every(f => Buffer.isBuffer(f.data));
+  const payload = binary ? encodeReplica(body) : JSON.stringify(body),
     limit = 24 * 1024 * 1024;
   if (Buffer.byteLength(payload) > limit)
     throw fail("mesh_transfer_limit", 413);
@@ -95,7 +98,7 @@ export async function mesh_request(
       const response = await fetcher(url, {
         telemetry: {operationId, attempt: attempt + 1},
         method: "POST",
-        headers: { "content-type": "application/json", ...headers },
+        headers: { "content-type": binary ? REPLICA_TYPE : "application/json", ...headers },
         body: payload,
         redirect: "error",
         signal: AbortSignal.timeout(
@@ -132,7 +135,10 @@ export async function mesh_request(
       }
       let value;
       try {
-        value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        const data = Buffer.concat(chunks);
+        value = response.ok && pathname.endsWith("/replication/read") &&
+          response.headers?.get?.("content-type")?.split(";")[0] === REPLICA_TYPE
+          ? decodeReplica(data) : JSON.parse(data.toString("utf8"));
       } catch {
         throw fail(
           response.status === 404
