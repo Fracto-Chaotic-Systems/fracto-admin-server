@@ -382,6 +382,15 @@ export class MeshLevelCoordinator {
       });
     if (!remote.enabled) await send({ level: 0, offset: 0 });
     for (const level of operation.additions) {
+      // Each operator receiver can open its own numerical index on first
+      // delivery. Different totals must not block ownership notifications.
+      if (remote.replica_index && digests[level] === hash(["indexed", run, level, counts[level]])) {
+        // Warm the index proactively on reconnect. Transfers can also open
+        // it themselves before this notification is delivered.
+        if (!remote.counts[level])
+          await send({ level, offset: 0, indexed: true, independent: true, count: counts[level] });
+        continue;
+      }
       if (remote.counts[level]) {
         if (
           remote.counts[level] !== counts[level] ||
@@ -741,6 +750,8 @@ export class MeshLevelCoordinator {
       if (!this.peers().has(source) || this.peers().size !== 1)
         throw fail("sync_peer_unauthorized", 403);
       const { level, run, offset, rows, count, indexed } = body;
+      if (body.independent === true && indexed === true && level >= 3 && offset === 0)
+        return this.call(action, { level, run, offset, local: true });
       return this.call(action, {
         level,
         run,

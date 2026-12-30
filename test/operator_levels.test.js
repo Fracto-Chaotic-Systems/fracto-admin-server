@@ -64,3 +64,21 @@ test("local operator publishes one index descriptor without paging numerical sou
     operator_v3:{enabled:true,run:"r",counts:{}}}}, {additions:[16]});
   assert.deepEqual(sent,[{level:16,run:"r",offset:0,indexed:true,count:20000000}]);
 });
+
+test("independent indexed peers can record ownership without matching tile totals", async () => {
+  const {createHash} = await import("node:crypto");
+  const digest = createHash("sha256").update(JSON.stringify(["indexed","r",12,978229])).digest("hex");
+  const local = {operator_v3:{run:"r",counts:{12:978229},digests:{12:digest}}};
+  const control = new MeshLevelCoordinator({
+    local: async () => assert.fail("no source scan"),
+    remote: async (_,path) => {
+      assert.equal(path,"/level-policy/reserve");
+      return {granted:true,member:"peer"};
+    },
+  });
+  const remote = {run:"r",enabled:true,replica_index:true,counts:{12:984602},digests:{12:"different"}};
+  const peer = {destination:"receiver",status:{id:"peer",operator_v3:remote}};
+  await control.publishOperator(local,peer,{additions:[12]});
+  remote.replica_index = false;
+  await assert.rejects(control.publishOperator(local,peer,{additions:[12]}),/mesh_operator_mismatch/);
+});

@@ -17,8 +17,32 @@ function outcomes(records, response, allowed) {
       !allowed.includes(row.status)
     )
       throw Error("invalid_mesh_response");
-    return { code: r.short_code, sha256: r.sha256, status: row.status };
+    const result = { code: r.short_code, sha256: r.sha256, status: row.status };
+    if (row.status === "retry" && typeof row.issue === "string" &&
+        /^(mesh_[a-z_]{1,48}|invalid_mesh_file)$/.test(row.issue))
+      result.issue = row.issue;
+    return result;
   });
+}
+
+// A peer on an older release may reject a whole mixed request. Bisect
+// only bounded operator batches with content errors, never network failures.
+async function isolate(items, send) {
+  try {
+    return await send(items);
+  } catch (error) {
+    if (![400, 409, 413, 422].includes(error.status) ||
+        ["mesh_jobs_active", "mesh_catalog_incompatible"].includes(error.code))
+      throw error;
+    if (items.length === 1) {
+      const r = items[0].record ?? items[0];
+      return [{ code: r.short_code, sha256: r.sha256, status: "retry",
+        issue: error.code ?? "mesh_sync_failed" }];
+    }
+    const mid = Math.ceil(items.length / 2);
+    return (await isolate(items.slice(0, mid), send))
+      .concat(await isolate(items.slice(mid), send));
+  }
 }
 
 // Older peers accept eight-file offers and 16 KiB audit requests. Split only
@@ -107,19 +131,20 @@ export async function replicate_batch(
   }));
   try {
     let binary = false;
-    const statuses = await probe(
+    const offer = (part) => probe(
       remote,
       destination,
       "/replication/offer",
       identity,
-      records,
+      part,
       ["missing", "duplicate", "conflict", "retry"],
-      supported => { binary = supported && binaryAvailable === true; },
+      supported => { binary = part === records && supported && binaryAvailable === true; },
     );
+    const statuses = binaryAvailable ? await isolate(records, offer) : await offer(records);
     timings.replica_offer_ms = performance.now() - started;
     const missing = records.filter((r, i) => statuses[i].status === "missing");
     results = statuses.map((r) =>
-      r.status === "missing" ? { ...r, status: "retry" } : r,
+      r.status === "missing" ? { ...r, status: "retry", ...(binaryAvailable && { issue: "mesh_replica_read" }) } : r,
     );
     if (missing.length) {
       const { files } = await local("/replication/read", {
@@ -139,15 +164,12 @@ export async function replicate_batch(
         const transferring = performance.now();
         const responses = await Promise.allSettled(
           groups.map(async (group) => {
-            const received = await remote(destination, "/replication/receive", {
-              identity,
-              files: group,
-            });
-            const writes = outcomes(
-              group.map((f) => f.record),
-              received,
+            const transfer = async (part) => outcomes(
+              part.map((f) => f.record),
+              await remote(destination, "/replication/receive", { identity, files: part }),
               ["stored", "duplicate", "conflict", "retry"],
             );
+            const writes = binaryAvailable ? await isolate(group, transfer) : await transfer(group);
             results = results.map(
               (r) =>
                 writes.find(
@@ -162,6 +184,9 @@ export async function replicate_batch(
       }
     }
   } catch (error) {
+    if (binaryAvailable)
+      for (const r of results)
+        if (r.status === "retry") r.issue = error.code ?? "mesh_connection_failed";
     throw Object.assign(error, { retry });
   } finally {
     timings.replica_batch_ms = performance.now() - started;
@@ -169,7 +194,11 @@ export async function replicate_batch(
       peer, lease, results, ...(binaryAvailable && { timings }),
     });
   }
-  // Only fully acknowledged batches qualify for immediate continuation.
+  // Per-file retries already have durable deadlines. Keep other operator
+  // batches moving, including an old backlog behind one unavailable level.
+  if (binaryAvailable && receipt?.count === records.length && more)
+    return results.filter(r => r.status === "stored" || r.status === "duplicate").length;
+  // Legacy peers retain their conservative polling behavior.
   if (
     receipt?.count !== records.length ||
     results.some((r) => r.status !== "stored" && r.status !== "duplicate")

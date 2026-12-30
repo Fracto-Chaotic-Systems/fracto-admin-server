@@ -1,5 +1,20 @@
 # Server-owned mesh levels
 
+## Operator v3 copies
+
+For paired operator hosts, assignments govern production. A receiver advertising
+`operator_v3.replica_index` opens its own indexed coverage for each new level.
+The authenticated POST /level-policy/operator-page uses one descriptor with
+`indexed` and `independent` true and offset zero. Receivers can also open
+coverage on first replication. Older peers use the existing exact count exchange.
+
+Offers and writes return individual outcomes. The sender splits bounded
+operator requests on content rejection to isolate the affected files.
+Transport outages still use peer backoff. Per-file deferrals keep their
+own deadlines and leave the remaining queue eligible for delivery.
+
+## Assignment
+
 Each server owns the exact levels it generates. Open **This server → Meshes**
 on that server's UI, enter levels 2–34, and save. An empty list pauses production.
 Another browser on that server reads the same durable setting. Remote server

@@ -807,3 +807,38 @@ test("T4 authenticated peer router forwards binary frames without JSON conversio
   },"/replication/receive",{identity:{},files:[{record,data}]});
   assert.equal(result.results[0].status,"stored");
 });
+
+test("operator retries isolate a rejected level, bad file and unreadable source without stalling backlog", async () => {
+  const records = recordsForReplication(6);
+  records[1].short_code += "111";
+  let results;
+  const local = async (path, body) => {
+    if (path.endsWith("/claim"))
+      return {records,identity:{},lease:"l",binaryAvailable:true,more:true,parallel:2};
+    if (path.endsWith("/read"))
+      return {files:body.records.filter(r=>r!==records[2]).map(record=>({record}))};
+    results = body.results;
+    return {count:results.length};
+  };
+  const remote = async (_,path,body) => {
+    if (path.endsWith("/offer")) {
+      if (body.records.includes(records[1]))
+        throw Object.assign(Error("rejected level"),{status:409,code:"mesh_flight_mismatch"});
+      return mockOutcomes(body.records,"missing");
+    }
+    if (body.files.some(f=>f.record===records[4]))
+      throw Object.assign(Error("checksum"),{status:422,code:"mesh_checksum_mismatch"});
+    return mockOutcomes(body.files.map(f=>f.record),"stored");
+  };
+  await replicate_batch("peer",{},local,remote);
+  assert.deepEqual(results.map(r=>r.issue ?? r.status),[
+    "stored","mesh_flight_mismatch","mesh_replica_read","stored","mesh_checksum_mismatch","stored",
+  ]);
+  let attempts=0;
+  await assert.rejects(replicate_batch("peer",{},local,async()=>{
+    attempts++;
+    throw Object.assign(Error("offline"),{code:"mesh_connection_failed",status:503});
+  }),/offline/);
+  assert.equal(attempts,1);
+  assert(results.every(r=>r.status==="retry" && r.issue==="mesh_connection_failed"));
+});
