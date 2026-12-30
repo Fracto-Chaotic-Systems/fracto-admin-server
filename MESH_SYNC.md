@@ -251,6 +251,23 @@ The monitor refreshes every ten seconds. Each column is reported by its
 sender. Retry counts include busy deferrals, and conflicts require manual
 review. The rate uses acknowledged compressed bytes over the last minute.
 
+For paired v3 operator stores, POST `/mesh-levels/replication` on the sender
+uses the same sync authorization and browser origin checks as level edits.
+Supply JSON with integer batch (1–64), integer parallel (1–8) and revision
+from GET /mesh-production replication.settings. A 200 response contains
+settings with a new revision. Reload on 409 before editing again. Invalid
+input returns 400 and managed modes reject changes with 403. This endpoint
+contacts only the local tiles service. It never changes duty or queue state.
+
+Each new operator claim advertises the current parallel batch limit. Defaults
+are 32 meshes and four batches in flight per sender. Changes take effect
+as new batches are claimed. Existing transfers drain normally. Each lane
+sends sequential writes of at most 32 meshes to a supporting binary receiver
+or eight to older receivers. The total compressed payload per lease stays
+within 16 MiB. Earlier successful chunks retain their acknowledgements if
+a later chunk fails. Measure outgoing pending and confirmed copies over
+several minutes while changing one value at a time.
+
 The adaptive sender in `handlers/mesh_replication.js` checks scheduling
 deadlines every 50 ms. It polls idle queues every two seconds. A fully
 acknowledged batch of stored or duplicate files qualifies for another claim
@@ -264,8 +281,8 @@ acknowledged nonempty batch clears the failure count.
 
 Set `FRACTO_MESH_ACTIVE_PEERS` to 1 or 2 (default 2) on the admin server
 to limit simultaneous destinations. The scheduler rotates through eligible peers
-and gives a backlogged peer a second lane when capacity remains. Each batch
-uses one or two concurrent file requests. The default retry delay is 60
+and gives a backlogged legacy peer a second lane when capacity remains.
+Legacy batches use one or two concurrent file requests. The default retry delay is 60
 seconds. Repeated attempts for a tile back off up to 16 times that delay or
 one hour, whichever is sooner. The offer, receive, check, status and identify routes under
 `/mesh-sync/peer/replication` require the existing peer credential before

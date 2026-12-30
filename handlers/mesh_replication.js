@@ -1,4 +1,4 @@
-import { MESH_BATCH_FILES } from "@fracto/sdk/terrain/SyncProtocol.js";
+import { MESH_BATCH_FILES, OPERATOR_RECEIVE_FILES, OPERATOR_REPLICATION_LANES } from "@fracto/sdk/terrain/SyncProtocol.js";
 import {
   replication_candidates,
   replication_peers,
@@ -50,7 +50,7 @@ async function isolate(items, send) {
 async function probe(remote, destination, path, identity, records, allowed, negotiate) {
   try {
     const response = await remote(destination, path, { identity, records });
-    negotiate?.(response.binary === true);
+    negotiate?.(response.binary === true, response.receiveLimit);
     return outcomes(records, response, allowed);
   } catch (error) {
     if (error.status !== 413 || records.length <= MESH_BATCH_FILES) throw error;
@@ -92,6 +92,7 @@ export async function replicate_batch(
     more,
     pace_ms,
     binaryAvailable,
+    lanes,
     parallel = 1,
     retry = 60,
   } = await local("/replication/claim", {
@@ -121,7 +122,8 @@ export async function replicate_batch(
     return 0;
   }
   if (!records.length) return 0;
-  if (more) onBacklog?.(pace_ms);
+  const tuned = binaryAvailable && Number.isInteger(lanes) && lanes >= 1 && lanes <= OPERATOR_REPLICATION_LANES;
+  if (more) onBacklog?.(pace_ms, tuned ? lanes : undefined);
   const timings = {}, started = performance.now();
   let receipt;
   let results = records.map((r) => ({
@@ -130,7 +132,7 @@ export async function replicate_batch(
     status: "retry",
   }));
   try {
-    let binary = false;
+    let binary = false, writeSize = MESH_BATCH_FILES;
     const offer = (part) => probe(
       remote,
       destination,
@@ -138,7 +140,11 @@ export async function replicate_batch(
       identity,
       part,
       ["missing", "duplicate", "conflict", "retry"],
-      supported => { binary = part === records && supported && binaryAvailable === true; },
+      (supported, size) => {
+        binary = part === records && supported && binaryAvailable === true;
+        if (binary && Number.isInteger(size) && size > 0)
+          writeSize = Math.min(size, OPERATOR_RECEIVE_FILES);
+      },
     );
     const statuses = binaryAvailable ? await isolate(records, offer) : await offer(records);
     timings.replica_offer_ms = performance.now() - started;
@@ -155,7 +161,7 @@ export async function replicate_batch(
       });
       if (files.length) {
         const groups =
-          parallel === 2 && files.length > 1
+          !tuned && parallel === 2 && files.length > 1
             ? [
                 files.slice(0, Math.ceil(files.length / 2)),
                 files.slice(Math.ceil(files.length / 2)),
@@ -169,13 +175,15 @@ export async function replicate_batch(
               await remote(destination, "/replication/receive", { identity, files: part }),
               ["stored", "duplicate", "conflict", "retry"],
             );
-            const writes = binaryAvailable ? await isolate(group, transfer) : await transfer(group);
-            results = results.map(
-              (r) =>
-                writes.find(
-                  (w) => w.code === r.code && w.sha256 === r.sha256,
-                ) ?? r,
-            );
+            // A tuned lane owns one request at a time. Preserve earlier
+            // receipts if a later chunk fails during a rolling upgrade.
+            const width = tuned ? writeSize : group.length;
+            for (let i = 0; i < group.length; i += width) {
+              const part = group.slice(i, i + width);
+              const writes = binaryAvailable ? await isolate(part, transfer) : await transfer(part);
+              const byCode = new Map(writes.map(w => [w.code, w]));
+              results = results.map(r => byCode.get(r.code) ?? r);
+            }
           }),
         );
         timings.replica_transfer_ms = performance.now() - transferring;
@@ -225,7 +233,7 @@ export function start_replication(
   const destinations = [...peers],
     cooldown = new Map(),
     active = new Map(),
-    backlog = new Set(),
+    backlog = new Map(),
     blocked = new Map(),
     pacedUntil = new Map(),
     failures = new Map(),
@@ -237,11 +245,15 @@ export function start_replication(
     // First give each ready peer a turn. Use spare capacity only when a
     // claim found another eligible row beyond its lease.
     for (const extra of [false, true]) {
-      for (let i = 0; i < destinations.length && running < limit; i++) {
+      for (let i = 0; i < destinations.length; i++) {
+        if (destinations.length > 1 && running >= limit) break;
         const [peer, destination] = destinations[cursor];
         cursor = (cursor + 1) % destinations.length;
         const lanes = active.get(peer) ?? 0;
-        if (extra ? lanes !== 1 || !backlog.has(peer) : lanes !== 0) continue;
+        // Only a paired operator claim advertises a live lane budget.
+        // Multi-peer and legacy schedulers retain their global cap.
+        const capacity = destinations.length === 1 ? backlog.get(peer) ?? limit : limit;
+        if (running >= capacity || (extra ? !lanes || !backlog.has(peer) : lanes !== 0)) continue;
         if (next.get(peer) > Date.now() || blocked.get(peer) > Date.now() ||
             pacedUntil.get(peer) > Date.now())
           continue;
@@ -249,8 +261,9 @@ export function start_replication(
         active.set(peer, lanes + 1);
         running++;
         const started = Date.now();
-        run(peer, destination, undefined, undefined, (interval) => {
-          backlog.add(peer);
+        run(peer, destination, undefined, undefined, (interval, parallel) => {
+          backlog.set(peer, Number.isInteger(parallel) && parallel >= 1 &&
+            parallel <= OPERATOR_REPLICATION_LANES ? parallel : limit);
           // Space claim starts, not completions. Slow transfers can overlap.
           if (Number.isSafeInteger(interval) && interval > 0 && interval <= 10000)
             pacedUntil.set(peer, Math.max(pacedUntil.get(peer) ?? 0, started + interval));
@@ -279,7 +292,7 @@ export function start_replication(
           .catch((error) => {
             cooldown.delete(peer);
             const now = Date.now();
-            // Two simultaneous failures count as one offline interval.
+            // Simultaneous failures count as one offline interval.
             if (!(blocked.get(peer) > now)) {
               const streak = failures.get(peer) ?? 0;
               const base = 1000 * (error.retry ?? 60);

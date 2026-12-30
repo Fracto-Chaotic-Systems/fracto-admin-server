@@ -12,6 +12,7 @@ import { replication_peers } from "@fracto/sdk/utils/SyncPeers.js";
 import {
   create_mesh_peer_router,
   create_mesh_sharing_router,
+  create_mesh_levels_router,
   peer_mesh_request,
 } from "../handlers/mesh_sync.js";
 import { mesh_request } from "../handlers/mesh_sync_transport.js";
@@ -420,6 +421,8 @@ test("sharing controls require lab origin or admin, select a trusted peer and ne
     },
     { path: "/replication/status", body: {} },
   ]);
+  state.limits = {batch:64,parallel:8};
+  assert.equal((await (await request("status")).json()).operatorTuning,true);
 });
 
 test("shared lab token binds requests to the verified endpoint instead of the first peer", async (t) => {
@@ -623,7 +626,7 @@ test("operator sender announces backlog, splits old peer offers and sends two ei
   assert.deepEqual(finished.results, mockOutcomes(records, "stored").results);
 });
 
-test("a 64-record v3 check passes the authenticated HTTP route above 16 KiB", async (t) => {
+test("a 64-record v3 offer and check pass authenticated HTTP above 16 KiB", async (t) => {
   const token = "x".repeat(32);
   const app = express();
   const records = recordsForReplication(64);
@@ -645,7 +648,7 @@ test("a 64-record v3 check passes the authenticated HTTP route above 16 KiB", as
       replicationPeers: new Map([["peer", { token }]]),
       local: async (route, body) => {
         calls++;
-        assert.equal(route, "/replication/check");
+        assert.equal(route, calls === 1 ? "/replication/check" : "/replication/offer");
         assert.equal(body.peer, "peer");
         assert.deepEqual(body.records, records);
         return mockOutcomes(records, "duplicate");
@@ -668,6 +671,130 @@ test("a 64-record v3 check passes the authenticated HTTP route above 16 KiB", as
   });
   assert.equal(calls, 1);
   assert.equal(answer.results.length, 64);
+  const offer = await peer_mesh_request(destination, "/replication/offer", {identity,records});
+  assert.equal(offer.results.length,64);
+  assert.equal(calls,2);
+});
+
+test("operator lanes ramp up on backlog and drain when the active budget falls", async (t) => {
+  let tick;
+  t.mock.method(globalThis, "setInterval", (fn) => {
+    tick = fn;
+    return { unref() {} };
+  });
+  const calls = [];
+  start_replication(
+    new Map([["peer", {}]]),
+    (peer, dest, local, remote, more) =>
+      new Promise((resolve) => calls.push({ resolve, more })),
+    2,
+  );
+  tick();
+  for (let i = 0; i < 8; i++) {
+    assert.equal(calls.length, i + 1);
+    calls[i].more(0, 8);
+    tick();
+  }
+  assert.equal(calls.length, 8);
+  const finish = async (i) => {
+    calls[i].resolve(32);
+    await new Promise((resolve) => setImmediate(resolve));
+    tick();
+  };
+  await finish(0);
+  assert.equal(calls.length, 9);
+  calls[8].more(0, 1);
+  for (let i = 1; i < 8; i++) await finish(i);
+  assert.equal(calls.length, 9);
+  await finish(8);
+  assert.equal(calls.length, 10);
+  calls[9].resolve(0);
+});
+
+test("tuned claims negotiate bounded writes and preserve successful chunks on failure", async () => {
+  for (const size of [32, undefined]) {
+    const records = recordsForReplication(64);
+    const widths = [];
+    let finished, lanes;
+    const local = async (path, body) => {
+      if (path.endsWith("/claim"))
+        return {
+          records,
+          lease: "test",
+          identity: {},
+          more: true,
+          binaryAvailable: true,
+          lanes: 4,
+          parallel: 4,
+        };
+      if (path.endsWith("/read"))
+        return { files: records.map((record) => ({ record })) };
+      finished = body.results;
+      return { count: finished.length };
+    };
+    const remote = async (_, path, body) => {
+      if (path.endsWith("/offer")) {
+        if (!size && body.records.length > 16)
+          throw Object.assign(Error("old peer"), { status: 413 });
+        return {
+          ...mockOutcomes(body.records, "missing"),
+          binary: true,
+          receiveLimit: size,
+        };
+      }
+      widths.push(body.files.length);
+      if (size && widths.length === 2) throw Error("offline");
+      return mockOutcomes(
+        body.files.map((file) => file.record),
+        "stored",
+      );
+    };
+    const send = replicate_batch("peer", {}, local, remote, (_, n) => {
+      lanes = n;
+    });
+    if (size) await assert.rejects(send, /offline/);
+    else assert.equal(await send, 64);
+    assert.equal(lanes, 4);
+    assert.deepEqual(widths, size ? [32, 32] : Array(8).fill(8));
+    assert.equal(
+      finished.filter((r) => r.status === "stored").length,
+      size ? 32 : 64,
+    );
+  }
+});
+
+test("tuning uses the local mesh service and rejects off-origin administration", async (t) => {
+  const app = express(),
+    calls = [];
+  app.use(
+    express.json(),
+    create_mesh_levels_router({
+      coordinator: {
+        env: { FRACTO_UI_ORIGIN: "http://localhost:3006" },
+        local: async (path, body) => {
+          calls.push([path, body]);
+          return body;
+        },
+      },
+    }),
+  );
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  await once(server, "listening");
+  const settings = { batch: 24, parallel: 3, revision: "flight" };
+  const post = (origin) =>
+    fetch("http://127.0.0.1:" + server.address().port + "/replication", {
+      method: "POST",
+      headers: { origin, "content-type": "application/json" },
+      body: JSON.stringify(settings),
+    });
+  assert.equal((await post("http://other.test")).status, 403);
+  const response = await post("http://localhost:3006");
+  assert.deepEqual(await response.json(), { settings });
+  assert.deepEqual(calls, [["/replication/tune", settings]]);
 });
 
 test("old peer check limits split a page in order and a failed half retries the whole page", async () => {

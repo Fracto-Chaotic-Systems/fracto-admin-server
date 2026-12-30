@@ -855,6 +855,13 @@ export function create_mesh_levels_router({ coordinator, ...options } = {}) {
     }),
   );
   router.post(
+    "/replication",
+    safe(async (req, res) => {
+      const settings = await control.local("/replication/tune", req.body);
+      res.set("Cache-Control", "no-store").json({settings});
+    }),
+  );
+  router.post(
     "/prepare",
     safe(async (req, res) =>
       res

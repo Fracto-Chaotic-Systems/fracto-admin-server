@@ -175,7 +175,7 @@ export function create_mesh_peer_router({
       // 64 window identities plus the v3 flight envelope exceed 16 KiB.
       express.json({
         limit:
-          action === "receive" ? LIMIT : action === "check" ? "64kb" : "16kb",
+          action === "receive" ? LIMIT : action === "check" || action === "offer" ? "64kb" : "16kb",
       }),
       safe(async (req, res) =>
         res.json(
@@ -809,7 +809,8 @@ export function create_mesh_sharing_router({
           throw fail("mesh_invalid_response", 502);
         res
           .set("Cache-Control", "no-store")
-          .json({ settings: result.settings, stats: result.stats });
+          .json({ settings: result.settings, stats: result.stats,
+            ...(result.limits && { operatorTuning: true }) });
       }),
     );
   }

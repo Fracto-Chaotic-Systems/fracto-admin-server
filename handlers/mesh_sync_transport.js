@@ -20,6 +20,7 @@ const peer_errors = new Set([
   "invalid_mesh_levels",
   "mesh_assignment_failed",
   "mesh_settings_changed",
+  "mesh_settings_managed",
   "mesh_receiving_disabled",
   "invalid_mesh_code",
   "invalid_mesh_file",
@@ -106,7 +107,7 @@ export async function mesh_request(
         body: payload,
         redirect: "error",
         signal: AbortSignal.timeout(
-          // Concurrent eight-file writes share the receiver's inventory queue.
+          // Concurrent replica writes share the receiver's inventory queue.
           pathname.endsWith("/replication/receive")
             ? 90000
             : pathname.endsWith("/replication/identify")
