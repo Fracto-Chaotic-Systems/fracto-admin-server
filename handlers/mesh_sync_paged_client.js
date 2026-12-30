@@ -10,8 +10,6 @@ import {
 } from "@fracto/sdk/terrain/SyncProtocol.js";
 import { stable_json } from "@fracto/sdk/terrain/Identity.js";
 import {
-  MESH_PEER_VALIDATION,
-  WINDOW_PEER_VALIDATION,
   WINDOW_PEER_VALIDATION_V3,
   matches_peer_validation,
 } from "@fracto/sdk/terrain/PeerValidation.js";
@@ -45,11 +43,7 @@ export class PagedMeshClient {
     this.batch = value.identity.transfer_modes?.includes("batch-v1") === true;
     this.peer_validation =
       value.identity.transfer_modes?.includes(
-        value.identity.profile.version === 3
-          ? WINDOW_PEER_VALIDATION_V3
-          : value.identity.profile.version === 2
-            ? WINDOW_PEER_VALIDATION
-            : MESH_PEER_VALIDATION,
+        WINDOW_PEER_VALIDATION_V3,
       ) === true;
     this.timer = setInterval(async () => {
       if (this.heartbeating) return;

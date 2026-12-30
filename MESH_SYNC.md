@@ -18,11 +18,11 @@ beneath the configured tile volume/source directory.
   skipped. Conflicting bytes at the same short code require an explicit server
   preference before apply.
   The preview reports the full conflict count with up to 200 examples to keep
-  the browser responsive; the chosen preference applies to every conflict.
-- Proven legacy files are recovered as they are copied, with exact original-byte
-  backups retained on their own server. Unverifiable invalid/stale files are
-  reported and excluded as sources. A compatible valid
-  copy on the other server can replace an invalid target at the same short code.
+  the browser responsive. The preference selects the source for all conflicts.
+  A receiver refuses to overwrite a different ready file. If that happens,
+  inspect both files and resolve the conflict before retrying.
+- Only ready meshes can be shared. A validated peer copy can replace an
+  invalid or stale target. The receiver retains the original bytes as a backup.
 - Numerical tiles, SQL data, store markers, local inventory snapshots/journals,
   temporary files, and job/region manifests are not copied. The receiver registers
   each published asset in its own inventory, making it available to heat maps and
@@ -30,8 +30,10 @@ beneath the configured tile volume/source directory.
 
 Both numerical-source generations and build profiles must match. Portable
 namespaces use canonical JSON and ignore index fingerprints, coverage, packet
-timestamps and storage mode. Paged synchronization protocol 3 is required on both
-servers; older peers fail explicitly before a scan or repair starts.
+timestamps and storage mode. Both servers must support the **Mesh v3 protocol** for
+inventory comparison and file transfers. The peer identity response uses
+`version: 5` for this protocol and `profile.version: 3` for the mesh format.
+An incompatible identity stops the job before either store is scanned.
 Storage layouts may differ: short codes map to each receiver's own `level` or
 `shortcode` directory layout. On first verification each server reads the
 corresponding numerical tile, checks source SHA-256, and compares all attributes
@@ -43,19 +45,9 @@ fails explicitly even if generation labels
 match. A declared different generation/profile requires configuration correction
 or a rebuild, rather than automatic relabeling.
 
-Legacy files carry only the old index-dependent namespace. During an explicit
-transfer, the tiles service validates each against the current numerical source
-and profile before rewriting its portable header. An original-byte hard-link
-backup named `<shortcode>.gz.pre-portable-<original-sha256>` is retained locally;
-it is never served or shared. Backup failure prevents replacement. Backups also
-preserve rejected stale/invalid originals replaced by a verified peer during
-apply. The job reports recovery and excluded-file counts. Missing sources,
-corrupt geometry or incompatible profiles preserve their files and stay excluded; restore source
-access or rebuild, then retry. Normal startup/retrieval never performs downloads
-or bulk migration. Metadata-only preview never modifies a mesh. See the tiles
-terrain README for crash and backup semantics. Conflicting legacy headers can
-produce provisional checksum conflicts; the selected valid source is recovered
-before copying. If that source is invalid, a valid counterpart can repair it.
+Each ready record includes the neighbor mask and a digest of the numerical
+source window. A stale mesh cannot be made current by changing its header.
+Rebuild it from current source tiles or sync a validated replacement.
 
 ## Consistency and recovery
 
@@ -63,7 +55,7 @@ Preview reserves each store and streams sorted keyset pages, displaying per-leve
 counts, conflicts and transfer totals. Each page has at most 1,024 records and
 2 MiB of JSON. The `metadata-v1` mode reads indexed records and receipt metadata
 only: no filesystem walk/stat, gzip read, numerical download or geometry build.
-Ready and stale candidates participate in the preview; counts are estimates until
+Only ready files qualify as sources. Transfer counts are estimates until
 transfer validation. Identical ready-file checksums need no further source check.
 There is no initial tree scan or whole-catalog array.
 Reservations are released before the operator reviews the preview. Async page
@@ -73,10 +65,9 @@ Both source identities are compared before either file scan; incompatible
 generations, profiles or protocol versions stop without scanning or repair.
 Update both admin and tiles services on both servers together.
 Status labels metadata comparison separately from source validation during copy.
-Protocol 3 identities advertise `catalog_modes:["metadata-v1"]`; admin requests
-that mode on capable owners. Older protocol-3 owners keep their original checked
-pages, with an explicit source-validation label. Deploy the matching updates to
-all peers for fast previews on both sides.
+Mesh v3 protocol identities advertise `catalog_modes:["metadata-v1"]` for
+indexed previews. Without this capability, the server validates files while
+reading each page. The UI distinguishes these checks from metadata comparison.
 Warm receipts survive restart and partial checks; detected file changes, errors,
 pending writes or source/profile/validator changes remove trust. Pre-receipt
 installations validate files as they are copied rather than running a full warm-up
@@ -96,15 +87,15 @@ queues cannot start generation while a store is reserved; sync cannot acquire
 a store with queued/running mesh jobs or pending mesh writes. Other terrain reads
 remain available. External file writers must stay idle during synchronization.
 
-Files transfer individually with bounded memory. Both source and receiver check
+Files transfer individually or in bounded batches. Both source and receiver check
 SHA-256, compressed length, short code, namespace, generation, numerical-source
 SHA-256 and complete geometry against the current build profile.
 For metadata-mode sessions, POST `/paged-sessions/:id/prepare/:code` pins the old
-record, checks the file signature, validates/reuses proof, and may safely recover
-its legacy header. It returns the actual ready record used for the transfer.
+record, checks the file signature and validates the file or reuses a matching
+receipt. It returns the ready record used for transfer.
 The last prepare result is cached per session so an immediate retry after a lost
 reply does not lose its expected-record pin. Prepared checksums and byte counts
-feed the final union verification, including header changes during recovery.
+determine the expected inventory for the final comparison.
 The receiver checks the current target checksum, writes a durable temporary file,
 atomically replaces the asset, and updates the inventory through its single
 service owner. Paths are derived only from validated short codes, and symbolic
@@ -128,7 +119,7 @@ Abandoned reservations expire after five idle minutes; restarting the tiles
 service also releases its in-memory reservation. Incomplete temporary files are
 not exported. Successful publication is durable independently of the admin job.
 
-Protocol 3 removes the 500,000-record catalog limit. The tiles owner uses a
+Mesh v3 protocol paging supports more than 500,000 records. The tiles owner uses a
 disk-backed SQLite inventory with keyset indexes and aggregate counts. Legacy
 metadata migrates transactionally once; old files remain untouched. See the SDK
 terrain README for migration/recovery. Files remain limited to 16 MiB
@@ -136,8 +127,8 @@ compressed/decompressed. Paging enumerates stored meshes, never potential tiles.
 Preview and verification remain O(stored meshes); first-time source checks and
 transfer bytes still require proportional I/O. Tests cover 500,001 actual indexed
 records and paged comparisons. Performance at 70 million needs deployment-scale
-measurement. Legacy protocol-2 catalog helpers retain old bounds for compatibility
-tests and are not used by the current admin workflow. Destination disk capacity
+measurement. Full catalogs remain limited to 500,000 records and 64 MiB.
+The admin workflow uses pages. Destination disk capacity
 uses the existing tile/mesh free-space check.
 
 The browser uses the same preview/conflict/progress UI as database sync, with
@@ -154,25 +145,23 @@ administrator actions and peer-secret requirements remain unchanged.
 
 ## Transfer throughput
 
-`validated-peer-v1` is an optional transfer capability. The sender attaches a
-`validation` assertion bound to shortcode, exact compressed SHA-256/length,
-validator version, source generation, namespace and complete build profile after
-checking the actual bytes against its durable receipt. Unverified or stale files
-receive full source/geometry validation (and safe legacy repair) first. The
-coordinator forwards only matching assertions, and only to peers advertising this
-capability. Pair-secret authentication and lease ownership remain required.
-Browser job inputs cannot supply assertions. A receiving peer checks the byte
-checksum, bounded gzip/attribute format, dimensions and portable header identity,
-then publishes durably and creates its own receipt without repeating numerical
-downloads/geometry reconstruction. Missing or incompatible assertions and older
-peers retain full validation. This is trust in configured peers, not a signature;
-accepted proof can be reused when those peers subsequently share the same bytes.
+`validated-peer-v3` lets the sender attach a validation receipt to the
+transfer. It covers the tile code, compressed file length and checksum,
+numerical source generation, build profile, namespace, validator version,
+neighbor mask and source window digest. The coordinator forwards a matching
+receipt only to a server advertising this capability. Both servers still
+require authentication and lease ownership.
+
+Manual synchronization verifies incoming meshes against local source data
+unless the receiver already has a matching local receipt. A supplied receipt
+that conflicts with the mesh identity fails validation. Only configured
+replication paths can use peer validation to skip numerical reconstruction.
 
 Peers advertising `transfer_modes:["batch-v1"]` support authenticated
 `/paged-sessions/:id/batch-read` (`{records}`) and `/batch-write` (`{transfers}`).
 A batch contains at most eight distinct short codes and 16 MiB of compressed
 mesh data; the existing 24 MiB JSON transport limit remains enforced. Normal
-grouping targets 12 MiB to leave room for recovered portable headers; larger
+grouping targets 12 MiB to leave room for transfer metadata; larger
 single meshes retain the existing single-file route and 16 MiB file bound.
 
 The coordinator keeps at most two groups in flight. It prepares the next source
@@ -184,18 +173,18 @@ out of order. Matching files continue to be skipped without reading their bytes.
 
 Batch publication is atomic per file, not per group. A failure can leave a subset
 published; retries deduplicate each file by checksum. Sender caches retain only
-the last bounded batch so lost replies after legacy repair can be retried safely.
+the last bounded batch so a lost reply can be retried safely.
 Failures/cancellation stop queued operations, wait for active operations, then
 release reservations. Already published files and receipts remain durable.
 The UI shows acknowledged mesh files per second, averaged over transfer time;
-preview/preflight time is excluded. Older peers use single-file calls through the
+preview/preflight time is excluded. Peers without batch support use single-file calls through the
 same bounded pipeline. Update both admin and tiles services plus the root SDK on
 both peers for batch acceleration. Activating new code requires restarting the
 services; stop the active sync first, then preview again to skip completed files.
 
-The controlled HTTP regression benchmark uses nine approximately 0.7 MiB meshes,
-80 ms simulated numerical-read latency, real gzip files, full sender validation
-and receipt-aware receiver validation. It reports serial versus pipelined/batched duration, and separately verifies
+The HTTP regression benchmark transfers nine Mesh v3 files with a simulated
+200 ms delay per numerical source read. Both servers validate incoming files.
+The test compares serial and batched transfers and separately checks
 lost sender/receiver replies. Its speedup is not a promise for a particular lab;
 disk speed, source latency, CPU and network throughput still determine the rate.
 
@@ -305,8 +294,8 @@ its position across restarts and never reserves the full inventory.
 
 ### Incremental transfer contract
 
-The incremental contract uses protocol 3 mesh identities and validated-peer-v1
-receipts. An offer carries identity and up to eight ready records. The response
+Incremental replication uses Mesh v3 protocol identities and
+`validated-peer-v3` receipts. An offer carries identity and up to eight ready records. The response
 contains ordered results with code, sha256 and status (missing, duplicate,
 conflict or retry). Only missing files are sent, with identity and a files
 array containing record, base64 data and validation. Successful writes return
@@ -342,7 +331,7 @@ then disables sharing and checks a further publication after a scheduler tick.
 
 ### Live pilot procedure
 
-1. Select one approved pair in Server Awareness. Verify both versions, peer
+1. Select one approved pair in Server Awareness. Verify Mesh v3 protocol support on both servers, peer
    authorization, compatible source generation and profile, separate level
    assignments, free space and idle queues. Record existing settings and
    baseline production speed with sharing off. Keep every other peer disabled.

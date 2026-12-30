@@ -8,12 +8,15 @@ import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { launch_service_fixture } from "@fracto/sdk/testing/ServiceFixture.js";
 import { internal_service_headers } from "@fracto/sdk/utils/ServiceAuthorization.js";
-import { build_terrain_tile } from "@fracto/sdk/terrain/Mesh.js";
 import {
-  encode_terrain_mesh,
-  terrain_namespace,
-} from "@fracto/sdk/terrain/Cache.js";
-import { mesh_relative_path } from "@fracto/sdk/terrain/Paths.js";
+  fixture_geometry,
+  fixture_file,
+} from "@fracto/sdk/terrain/V3Fixture.js";
+import { terrain_namespace } from "@fracto/sdk/terrain/Cache.js";
+import {
+  initialize_mesh_storage,
+  mesh_relative_path,
+} from "@fracto/sdk/terrain/Paths.js";
 import { PagedMeshSyncJobs } from "../handlers/mesh_sync_paged.js";
 import { mesh_request } from "../handlers/mesh_sync_transport.js";
 import { PagedMeshClient } from "../handlers/mesh_sync_paged_client.js";
@@ -24,7 +27,7 @@ import {
 } from "../handlers/mesh_sync.js";
 
 test(
-  "protocol 3 shares real validated gzip meshes through authenticated peer paging and rejects foreign leases",
+  "the Mesh v3 protocol transfers validated gzip meshes through authenticated peer paging and rejects foreign leases",
   { timeout: 60000 },
   async (t) => {
     const directory = await fs.mkdtemp(
@@ -46,7 +49,7 @@ test(
       else process.env.FRACTO_INTERNAL_SERVICE_TOKEN = previous;
     });
     const identity = { source_generation: "mesh-sync-fixture" },
-      geometry = build_terrain_tile(
+      geometry = fixture_geometry(
         Array.from({ length: 256 }, () =>
           Array.from({ length: 256 }, () => [2, 42]),
         ),
@@ -55,7 +58,11 @@ test(
     const controls = [];
     const make = async (name, codes) => {
       const root = path.join(directory, name);
-      await fs.mkdir(root);
+      await initialize_mesh_storage({
+        root,
+        layout: "shortcode",
+        namespace_v3: terrain_namespace(identity),
+      });
       for (const short_code of codes) {
         const filename = path.join(
           root,
@@ -64,12 +71,9 @@ test(
         await fs.mkdir(path.dirname(filename), { recursive: true });
         await fs.writeFile(
           filename,
-          encode_terrain_mesh(geometry, {
+          fixture_file(geometry, {
             short_code,
-            namespace:
-              name.endsWith("left") && short_code === "01"
-                ? "f".repeat(32)
-                : terrain_namespace(identity),
+            namespace: terrain_namespace(identity),
             source_generation: identity.source_generation,
           }).compressed,
         );
@@ -81,7 +85,13 @@ test(
             import.meta.url,
           ),
         ),
-        { root, layout: "shortcode", identity, paged: true, read_delay_ms: 80 },
+        {
+          root,
+          layout: "shortcode",
+          identity,
+          codes: [...source_codes, "1000000000"],
+          read_delay_ms: 200,
+        },
       );
       controls.push(fixture);
       fixtures.push(fixture);
@@ -114,9 +124,13 @@ test(
         );
       };
     };
-    const source_codes = ["00", "01", "02", "03", "10", "11", "12", "13"];
+    // Independent levels ensure each transfer validates exactly one source.
+    const source_codes = [
+      "01",
+      ...Array.from({ length: 7 }, (_, i) => "0".repeat(i + 3)),
+    ];
     const left = await make("left", source_codes),
-      right = await make("right", ["20"]);
+      right = await make("right", ["1000000000"]);
     const tokens = ["paged-peer-token-one", "paged-peer-token-two"],
       app = express();
     let lost_write_reply = false;
@@ -195,30 +209,20 @@ test(
     );
     assert.equal(
       (await controls[0].request("metrics")).tile_reads,
-      8,
-      "unverified and stale source meshes receive full validation exactly once",
+      9,
+      "sender validates all eight outgoing meshes and one incoming mesh exactly once",
     );
     assert.equal(
       (await controls[1].request("metrics")).tile_reads,
-      1,
-      "trusted transfers must not rebuild geometry at the receiver; only its own outgoing mesh needs validation",
+      9,
+      "manual sync independently verifies every incoming mesh and its own outgoing mesh",
     );
     assert.equal(
       lost_prepare_reply,
       true,
-      "an acknowledged legacy repair must survive a lost prepare reply",
+      "a validated read must survive a lost prepare reply",
     );
-    assert.equal(
-      jobs.get(id).recovered,
-      1,
-      "legacy recovery is deferred until the mesh is copied",
-    );
-    assert.ok(
-      (await fs.readdir(path.join(directory, "left"))).some((name) =>
-        name.startsWith("01.gz.pre-portable-"),
-      ),
-      "stale originals must survive deferred recovery",
-    );
+    assert.equal(jobs.get(id).recovered, 0);
     const retry = jobs.create("http://lab");
     await jobs.jobs.get(retry.id).completion;
     assert.equal(jobs.get(retry.id).trusted, 18);
@@ -227,7 +231,7 @@ test(
     const batch_ms =
       jobs.get(id).finished_at - jobs.get(id).performance.started_at;
     const baseline_left = await make("baseline-left", source_codes),
-      baseline_right = await make("baseline-right", ["20"]);
+      baseline_right = await make("baseline-right", ["1000000000"]);
     const a = new PagedMeshClient(
         baseline_left,
         "local",
@@ -274,7 +278,7 @@ test(
       await Promise.allSettled([a.close(), b.close()]);
     }
     const clean_left = await make("clean-left", source_codes),
-      clean_right = await make("clean-right", ["20"]);
+      clean_right = await make("clean-right", ["1000000000"]);
     const c = new PagedMeshClient(
         clean_left,
         "local",
@@ -333,7 +337,7 @@ test(
       await Promise.allSettled([c.close(), d.close()]);
     }
     t.diagnostic(
-      `Controlled HTTP benchmark, nine ~0.7 MiB meshes and 80 ms source-read latency: serial=${serial_ms} ms, batch=${clean_ms} ms, speedup=${(serial_ms / clean_ms).toFixed(2)}x; batch with two lost replies=${batch_ms} ms`,
+      `Nine v3 meshes with 200 ms source reads. Serial ${serial_ms} ms, batch ${clean_ms} ms, speedup ${(serial_ms / clean_ms).toFixed(2)}x, batch with two lost replies ${batch_ms} ms`,
     );
   },
 );

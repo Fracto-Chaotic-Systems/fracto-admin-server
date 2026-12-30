@@ -145,10 +145,8 @@ export class PagedMeshSyncJobs {
       union = fingerprint();
     for await (const [a, b] of merged_meshes(left, right)) {
       this.active(job);
-      const eligible =
-        left.identity?.profile?.version >= 2 ? ["ready"] : ["ready", "stale"];
-      const av = a && eligible.includes(a.status),
-        bv = b && eligible.includes(b.status);
+      const av = a?.status === "ready",
+        bv = b?.status === "ready";
       summary.skipped += Number(Boolean(a && !av)) + Number(Boolean(b && !bv));
       if (!av && !bv) continue;
       const conflict = av && bv && a.sha256 !== b.sha256;
@@ -167,7 +165,6 @@ export class PagedMeshSyncJobs {
       const target = winner === a ? "remote" : "local",
         current = target === "local" ? a : b;
       const needs_copy =
-        winner.status !== "ready" ||
         current?.status !== "ready" ||
         current.sha256 !== winner.sha256;
       if (needs_copy) {

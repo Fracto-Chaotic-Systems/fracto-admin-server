@@ -31,10 +31,9 @@ Route implementations mounted by the Admin service's root `index.js`.
   failed-acquisition cleanup, and compatibility with legacy peer endpoints.
   Progress carries allowlisted scan/validation stages, current/total counts and
   trusted receipt/full-check counters; unknown peer fields are never forwarded.
-- `mesh_sync.js`: protocol-3 numerical-generation/profile negotiation through the
-  cheap authenticated peer `/identity` route before either store is reserved.
-  Catalogs retain per-file verification and recovery counts; storage validation
-  and legacy-file repair belong to the tiles service. See `../MESH_SYNC.md`.
+- `mesh_sync.js` checks Mesh v3 protocol compatibility through the authenticated
+  peer `/identity` route before reserving either store. The tiles service verifies
+  file contents and records validation results. See `../MESH_SYNC.md`.
 - `instrument_transfer.js`, `instrument_transfer_jobs.js` and
   `instrument_transfer_client.js`: authorized peer/browser inventory/transfer routes,
   asynchronous planning, bounded JSON requests and cancellation cleanup.

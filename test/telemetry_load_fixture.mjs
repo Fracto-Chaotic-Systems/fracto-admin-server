@@ -1,4 +1,4 @@
-// Service-owned real protocol-3 sharing workload, launched only as a fixture.
+// Service-owned paged mesh transfer workload, launched only as a fixture.
 import express from "express";
 import assert from "node:assert/strict";
 import path from "node:path";

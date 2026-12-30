@@ -5,14 +5,13 @@ import os from "node:os";
 import path from "node:path";
 import express from "express";
 import { once } from "node:events";
-import { MeshInventoryStore } from "@fracto/sdk/terrain/InventoryStore.js";
+import { TERRAIN_MESH_PROFILE_V3 as profile } from "@fracto/sdk/terrain/Profile.js";
 import { mesh_relative_path } from "@fracto/sdk/terrain/Paths.js";
-import { build_terrain_tile } from "@fracto/sdk/terrain/Mesh.js";
+import { create_window_reader_v3 } from "@fracto/sdk/terrain/Window.js";
 import {
-  encode_terrain_mesh,
   terrain_namespace,
+  encode_window_mesh,
 } from "@fracto/sdk/terrain/Cache.js";
-import { read_mesh_file } from "@fracto/sdk/terrain/Storage.js";
 import { launch_service_fixture } from "@fracto/sdk/testing/ServiceFixture.js";
 import { fileURLToPath } from "node:url";
 import {
@@ -150,20 +149,20 @@ test("incompatible mesh identities fail before scanning or modifying either stor
       local_calls.push(route);
       assert.equal(route, "/identity");
       return {
-        version: 2,
+        version: 5,
         source_generation: "fixture",
         namespace: "a".repeat(32),
-        profile: { version: 1 },
+        profile,
       };
     },
     remote: async (_peer, route) => {
       remote_calls.push(route);
       assert.equal(route, "/identity");
       return {
-        version: 2,
+        version: 5,
         source_generation: "fixture",
         namespace: "b".repeat(32),
-        profile: { version: 1 },
+        profile,
       };
     },
   });
@@ -178,10 +177,10 @@ const identity = { source_generation: "mesh-sync-fixture" };
 
 test("mesh plans reject old protocols and differing generations/profiles, and accept reordered profile keys", () => {
   const base = {
-    version: 2,
+    version: 5,
     source_generation: identity.source_generation,
     namespace: terrain_namespace(identity),
-    profile: { version: 1, sample_edge: 256 },
+    profile,
     records: [],
   };
   assert.throws(
@@ -198,24 +197,30 @@ test("mesh plans reject old protocols and differing generations/profiles, and ac
         ...base,
         profile: { ...base.profile, sample_edge: 512 },
       }),
-    /mesh_source_mismatch/,
+    /mesh_catalog_incompatible/,
   );
   assert.equal(
-    plan_mesh_sync(base, { ...base, profile: { sample_edge: 256, version: 1 } })
-      .transfers.length,
+    plan_mesh_sync(base, {
+      ...base,
+      profile: Object.fromEntries(Object.entries(profile).reverse()),
+    }).transfers.length,
     0,
   );
 });
-const geometry = build_terrain_tile(
-  Array.from({ length: 256 }, () => Array.from({ length: 256 }, () => [2, 42])),
+const codes = ["00", "01", "02", "03", "10", "11", "12", "13"];
+const source = Array.from({ length: 256 }, () =>
+  Array.from({ length: 256 }, () => [2, 42]),
 );
-const encoded = (code, variant = "same") =>
-  encode_terrain_mesh(geometry, {
-    short_code: code,
-    namespace: terrain_namespace(identity),
-    source_generation: identity.source_generation,
-    variant,
-  }).compressed;
+const read = create_window_reader_v3({
+  ...identity,
+  has: (code) => codes.includes(code),
+  read_tile: () => source,
+});
+async function encoded(code, variant = "same") {
+  const { compressed } = encode_window_mesh(await read(code));
+  compressed.writeUInt32LE(["same", "local", "remote"].indexOf(variant), 4);
+  return compressed;
+}
 const start = async (app) => {
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -227,13 +232,15 @@ test("mesh planning supports catalogs at the live store's 131088-file scale", ()
     short_code: i.toString(4).padStart(10, "0"),
     sha256: "a".repeat(64),
     bytes: 4096,
+    neighbor_mask: 0,
+    window_sha256: "b".repeat(64),
     status: "ready",
   }));
   const base = {
-    version: 2,
+    version: 5,
     source_generation: identity.source_generation,
     namespace: terrain_namespace(identity),
-    profile: { version: 1 },
+    profile,
   };
   const a = { ...base, records },
     b = { ...base, records: records.slice(65544) };
@@ -273,6 +280,7 @@ test("mesh sync shares real files through authenticated HTTP, repairs invalid me
       ),
       {
         root,
+        codes,
         layout,
         identity: {
           ...identity,
@@ -305,7 +313,7 @@ test("mesh sync shares real files through authenticated HTTP, repairs invalid me
     const write = async (code, variant) => {
       const filename = path.join(root, mesh_relative_path(code, layout));
       await fs.mkdir(path.dirname(filename), { recursive: true });
-      await fs.writeFile(filename, encoded(code, variant));
+      await fs.writeFile(filename, await encoded(code, variant));
       return filename;
     };
     const endpoint = { url: remote.base };
@@ -330,8 +338,7 @@ test("mesh sync shares real files through authenticated HTTP, repairs invalid me
   try {
     const a = await make("a", "level"),
       b = await make("b", "shortcode");
-    for (const code of ["00", "01", "02"])
-      await a.write(code, code === "02" ? "local" : "same");
+    for (const code of ["00", "01"]) await a.write(code);
     for (const code of ["10", "01", "02", "03"])
       await b.write(code, code === "02" ? "remote" : "same");
     const invalid = path.join(a.root, mesh_relative_path("03", "level"));
@@ -371,10 +378,9 @@ test("mesh sync shares real files through authenticated HTTP, repairs invalid me
       "ready",
       JSON.stringify(jobs.get(job.id)),
     );
-    assert.equal(jobs.get(job.id).conflicts.length, 1);
+    assert.equal(jobs.get(job.id).conflicts.length, 0);
     assert.equal(jobs.get(job.id).skipped, 1);
     assert.ok(!JSON.stringify(jobs.get(job.id)).includes(token));
-    assert.throws(() => jobs.apply(job.id), /choose_conflict_server/);
     assert.ok(!a.store.sync_owner && !b.store.sync_owner);
     jobs.apply(job.id, "remote");
     await jobs.jobs.get(job.id).completion;
@@ -387,13 +393,10 @@ test("mesh sync shares real files through authenticated HTTP, repairs invalid me
     for (const item of [a, b]) {
       for (const code of ["00", "01", "02", "03", "10"])
         assert.equal(item.store.inventory.has_ready(code), true);
-      const conflict = await read_mesh_file("02", {
-        root: item.root,
-        layout: item.store.layout,
-        source_identity: identity,
-        include_attributes: false,
-      });
-      assert.equal(conflict.metadata.variant, "remote");
+      const conflict = await fs.readFile(
+        path.join(item.root, mesh_relative_path("02", item.store.layout)),
+      );
+      assert.deepEqual(conflict, await encoded("02", "remote"));
     }
     assert.equal(
       await fs.readFile(path.join(directory, "a", "tile-sentinel.gz"), "utf8"),
@@ -439,6 +442,18 @@ test("mesh sync shares real files through authenticated HTTP, repairs invalid me
     await jobs.jobs.get(job.id).completion;
     assert.equal(jobs.get(job.id).status, "completed");
     assert.equal(a.store.inventory.has_ready("12"), true);
+
+    // Even an explicit conflict selection cannot replace a different ready v3 file.
+    const original = await a.write("13", "local");
+    await b.write("13", "remote");
+    job = jobs.create("http://lab.example");
+    await jobs.jobs.get(job.id).completion;
+    assert.equal(jobs.get(job.id).conflicts.length, 1);
+    assert.throws(() => jobs.apply(job.id), /choose_conflict_server/);
+    jobs.apply(job.id, "remote");
+    await jobs.jobs.get(job.id).completion;
+    assert.equal(jobs.get(job.id).error, "mesh_snapshot_changed");
+    assert.deepEqual(await fs.readFile(original), await encoded("13", "local"));
 
     const opened = await a.control("lock_conflicts");
     const other = structuredClone(opened.catalog);

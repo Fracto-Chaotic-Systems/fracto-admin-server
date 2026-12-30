@@ -119,7 +119,8 @@ interpret a timeout as rollback: reload saved levels or query the operation.
 
 ## Peer and internal contract
 
-Level-policy protocol 1 is independent of mesh file transfer protocol 3.
+The mesh level assignment protocol (version 1) coordinates which server builds
+each level. The Mesh v3 protocol transfers the resulting files between servers.
 Authenticated `POST /mesh-sync/peer/level-policy/status` reads policy (or the
 requester's operation decision when supplied `{id}`). `/reserve` accepts a
 canonical `{operation}`. `/decision` accepts `{operation, phase}` and modifies

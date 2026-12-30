@@ -10,7 +10,6 @@ import { MeshPlanFile } from "../handlers/mesh_sync_plan_file.js";
 import { plan_mesh_sync } from "../handlers/mesh_sync.js";
 import {
   TERRAIN_MESH_PROFILE,
-  TERRAIN_MESH_PROFILE_V2 as v2,
   TERRAIN_MESH_PROFILE_V3 as v3,
 } from "@fracto/sdk/terrain/Profile.js";
 import { mesh_validation_receipt } from "@fracto/sdk/terrain/PeerValidation.js";
@@ -24,7 +23,7 @@ import {
   mesh_count,
 } from "@fracto/sdk/terrain/SyncProtocol.js";
 const identity = {
-  version: 3,
+  version: 5,
   source_generation: "paged-test",
   namespace: "a".repeat(32),
   profile: TERRAIN_MESH_PROFILE,
@@ -33,6 +32,8 @@ const row = (code, sha = "b") => ({
   short_code: code,
   sha256: sha.repeat(64),
   bytes: 100,
+  neighbor_mask: 0,
+  window_sha256: "e".repeat(64),
   status: "ready",
 });
 
@@ -227,20 +228,13 @@ function endpoint(count = 0) {
       assert.deepEqual(body.record, records.get(code));
       const record = rejected.has(code)
         ? { ...body.record, status: "invalid" }
-        : body.record.status === "stale"
-          ? {
-              ...body.record,
-              status: "ready",
-              sha256: "e".repeat(64),
-              bytes: 110,
-            }
-          : body.record;
+        : body.record;
       records.set(code, record);
       return {
         record,
         verified: !rejected.has(code),
         rejected: rejected.has(code),
-        recovered: body.record.status === "stale" && !rejected.has(code),
+        recovered: false,
       };
     }
     if (action === "read") {
@@ -346,7 +340,7 @@ test("cancellation releases leases and preserves already published files", async
   assert.equal(s.right.records.size, 1);
   assert.equal(s.left.leases.size + s.right.leases.size, 0);
 });
-test("metadata previews do no source checks; apply skips unchanged files and recovers stale files lazily", async () => {
+test("metadata previews do no source checks; apply skips unchanged and stale v3 files", async () => {
   const s = setup();
   s.left.setMetadata();
   s.right.setMetadata();
@@ -358,19 +352,15 @@ test("metadata previews do no source checks; apply skips unchanged files and rec
   assert.equal(preview.status, "ready");
   assert.equal(preview.verified, 0);
   assert.equal(s.left.calls.prepares + s.right.calls.prepares, 0);
-  assert.equal(preview.progress.files_total, 1);
+  assert.equal(preview.progress.files_total, 0);
   s.jobs.apply(id);
   const result = await s.done(id);
   assert.equal(result.status, "completed", result.error);
-  assert.equal(s.left.calls.prepares, 1);
-  assert.equal(result.recovered, 1);
-  assert.equal(s.left.records.get("01").sha256, "e".repeat(64));
-  assert.deepEqual(s.left.records.get("01"), s.right.records.get("01"));
-  assert.equal(
-    s.left.calls.reads,
-    1,
-    "identical ready meshes must not be reread",
-  );
+  assert.equal(s.left.calls.prepares, 0);
+  assert.equal(result.recovered, 0);
+  assert.equal(s.left.records.get("01").status, "stale");
+  assert.equal(s.right.records.has("01"), false);
+  assert.equal(s.left.calls.reads, 0);
 });
 
 test("rejected preferred sources fall back to a valid peer while preserving checksum preconditions", async () => {
@@ -557,8 +547,10 @@ test("full catalogs and disk-spooled plans enforce v3 masks and separate v2", as
   };
   const source = { ...identity, version: 5, profile: v3, records: [record] };
   const dest = { ...source, records: [] };
-  const legacy = { ...dest, version: 4, profile: v2 };
+  const legacy = { ...dest, version: 4, profile: { ...v3, version: 2 } };
   assert.deepEqual(plan_mesh_sync(source, dest).records, [record]);
+  const v1 = { ...dest, version: 2, profile: { version: 1 } };
+  assert.throws(() => plan_mesh_sync(v1, v1), /mesh_catalog_incompatible/);
   assert.throws(() => plan_mesh_sync(legacy, source));
   assert.throws(() => plan_mesh_sync(source, legacy));
   assert.throws(() => plan_mesh_sync({ ...source, version: 4 }, dest));
