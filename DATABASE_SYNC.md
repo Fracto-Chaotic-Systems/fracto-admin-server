@@ -133,7 +133,7 @@ it never silently starts or completes a sync.
 Bounded transfers support up to 250,000 included rows and 480 MiB of
 encoded snapshot data **per server and resulting union**, and 8 MiB per row.
 The full conflict count is reported with up to 200 examples; the selected server
-preference applies to every conflict. Protocol 4 uses newline-aware migration
+preference applies to every conflict. The database synchronization protocol (version 4) uses newline-aware migration
 fingerprints, exact binary floating-point reads/inserts, incremental row hashing,
 and a 512 MiB
 wire limit, supporting existing large `free_bailiwicks.ray_paths` payloads
